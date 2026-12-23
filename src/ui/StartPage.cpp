@@ -55,7 +55,8 @@ public:
         } else if (!pm.isNull()) {
             QSize s = pm.size().scaled(top.size(), Qt::KeepAspectRatio);
             const QRect t(top.center() - QPoint(s.width() / 2, s.height() / 2), s);
-            p->drawPixmap(t, pm);
+            const double k = p->device()->devicePixelRatioF();
+            p->drawPixmap(t, pm.scaled(s * k, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
             p->setBrush(Qt::NoBrush);
             p->setPen(c.barBorder);
             p->drawRect(t);

@@ -1,3 +1,4 @@
 build/
+paket/
 *.user
 .vscode/

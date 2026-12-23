@@ -49,6 +49,8 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
     m_hold.setSingleShot(true);
     m_hold.setInterval(600);
     connect(&m_hold, &QTimer::timeout, this, &Canvas::holdElapsed);
+    m_hoverEnd.setSingleShot(true);
+    connect(&m_hoverEnd, &QTimer::timeout, this, &Canvas::penLeft);
     connect(&m_tiles, &TileRenderer::ready, this, [this] {
         requestTiles();
         update();
@@ -2095,8 +2097,13 @@ void Canvas::penLeft()
     update();
 }
 
-void Canvas::hover(const QPointF &dev, bool)
+void Canvas::hover(const QPointF &dev, bool pen)
 {
+    // Nicht jedes System meldet, wenn der Stift weggeht: ohne neue Ereignisse blendet der Zeiger selbst aus
+    if (pen)
+        m_hoverEnd.start(700);
+    else
+        m_hoverEnd.stop();
     const Tool t = m_tools->tool();
     const double r = (t == Tool::Eraser ? m_tools->eraserSize / 2 : std::max(3.0, m_tools->pen().width * m_scale / dpr() / 2)) * dpr() + 4 * dpr();
     updateDev(QRectF(m_hover.x() - r, m_hover.y() - r, 2 * r, 2 * r));
@@ -2177,7 +2184,10 @@ void Canvas::mouseMoveEvent(QMouseEvent *e)
     if (e->source() != Qt::MouseEventNotSynthesized)
         return;
     const Input in{e->position() * dpr(), -1, Src::Mouse, e->modifiers(), quint64(e->timestamp())};
-    hover(in.pos, false);
+    // X11 schiebt nach Stift und Finger den Mauszeiger hinterher: der soll keinen Punkt hinterlassen
+    const bool echo = (penClock().isValid() && penClock().elapsed() < 1200) || (m_touchClock.isValid() && m_touchClock.elapsed() < 2500);
+    if (!echo || m_action != Action::None)
+        hover(in.pos, false);
     if (m_action != Action::None && m_actionSrc == Src::Mouse)
         move(in);
 }

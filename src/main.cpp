@@ -8,7 +8,19 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSettings>
+#include <QSocketNotifier>
 #include <QTranslator>
+#include <csignal>
+#include <sys/socket.h>
+#include <unistd.h>
+
+// Beim Abmelden oder Herunterfahren schickt das System SIGTERM: dann ordentlich speichern statt sterben.
+static int g_sig[2];
+static void onSignal(int)
+{
+    const char c = 1;
+    [[maybe_unused]] const auto n = ::write(g_sig[0], &c, 1);
+}
 
 // Läuft Notizblatt schon, werden die Dateien dort als Tab geöffnet.
 static bool handOver(const QString &name, const QStringList &files)
@@ -70,6 +82,16 @@ int main(int argc, char **argv)
         });
         QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
     });
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sig) == 0) {
+        auto *n = new QSocketNotifier(g_sig[1], QSocketNotifier::Read, &w);
+        QObject::connect(n, &QSocketNotifier::activated, &w, [&w, n] {
+            n->setEnabled(false);
+            w.closeAll();
+            QApplication::exit(0);
+        });
+        for (int s : {SIGTERM, SIGINT, SIGHUP})
+            std::signal(s, onSignal);
+    }
     w.show();
     w.restoreSession();
     for (const QString &f : files)

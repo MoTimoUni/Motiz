@@ -162,6 +162,82 @@ private slots:
         QTest::qWait(300);
         QCOMPARE(u.w->documentCount(), 0);
     }
+    void passwordPdf()
+    {
+        Ui u;
+        const QString plain = u.dir.path() + "/offen.pdf", locked = u.dir.path() + "/geheim.pdf";
+        QFile f(plain);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(foreignPdf(2));
+        f.close();
+        if (QProcess::execute("qpdf", {"--encrypt", "auf", "chef", "256", "--", plain, locked}) != 0)
+            QSKIP("qpdf fehlt");
+        QTimer t;
+        connect(&t, &QTimer::timeout, this, [&] {
+            if (auto *d = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                t.stop();
+                d->setTextValue("auf");
+                d->accept();
+            }
+        });
+        t.start(30);
+        u.w->openPath(locked);
+        QTRY_COMPARE_WITH_TIMEOUT(u.w->documentCount(), 1, 5000);
+        u.draw({{100, 300}, {200, 300}});
+        QVERIFY2(u.d()->saveNow(), qPrintable(u.d()->saveError()));
+        // Der Schutz darf nicht stillschweigend verschwinden
+        PdfSource::Status st;
+        const auto none = PdfSource::open(fileBytes(locked), {}, &st);
+        const auto with = PdfSource::open(fileBytes(locked), "auf", &st);
+        qInfo("ohne Passwort lesbar: %d, mit Passwort lesbar: %d", bool(none), bool(with));
+        QVERIFY(none || with);
+        QCOMPARE((with ? with : none)->info(0).items.size(), 1);
+        QVERIFY2(!none, "Datei wurde ungeschützt gespeichert");
+    }
+    void reorderInsertExport()
+    {
+        Ui u;
+        QVERIFY(u.open(foreignPdf(4), "haupt.pdf"));
+        const QVector<PagePtr> p0 = u.d()->state().pages;
+        PageModel *m = nullptr;
+        for (QListView *l : u.w->findChildren<QListView *>())
+            if (auto *x = qobject_cast<PageModel *>(l->model()))
+                m = x;
+        QVERIFY(m);
+        std::unique_ptr<QMimeData> d(m->mimeData({m->index(3)}));
+        m->dropMimeData(d.get(), Qt::MoveAction, 1, 0, {});
+        QTRY_COMPARE(u.d()->page(1).id, p0[3]->id);
+        QCOMPARE(u.d()->page(2).id, p0[1]->id);
+        // Seiten aus einer anderen PDF
+        const QString other = u.dir.path() + "/anhang.pdf";
+        QFile f(other);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(foreignPdf(2, 90));
+        f.close();
+        u.w->insertPdfPages(other, 2);
+        QTRY_COMPARE(u.d()->pageCount(), 6);
+        QCOMPARE(u.d()->page(2).srcPage, 0);
+        u.draw({{100, 100}, {200, 120}}, u.c()->currentPage());
+        const auto back = PdfSource::open(writePdf(u.d()->state(), {}));
+        QVERIFY(back);
+        QCOMPARE(back->pageCount(), 6);
+        for (int i = 0; i < 6; ++i)
+            QVERIFY(imageDiff(paintPage(u.d()->page(i), 1), paintPage(*PdfSource::stateFor(back).pages[i], 1)) < 0.6);
+        // Geflattete Fassung: keine Anmerkungen mehr, gleiches Aussehen
+        WriteOptions o;
+        o.flattenAll = true;
+        const auto flat = PdfSource::open(writePdf(u.d()->state(), o));
+        QVERIFY(flat);
+        for (int i = 0; i < 6; ++i)
+            QCOMPARE(flat->info(i).items.size(), 0);
+        // Papier unter vorhandenen Notizen wechseln
+        u.w->trigger("addpage");
+        const int c = u.c()->currentPage();
+        Template t;
+        t.kind = Template::Dots;
+        u.d()->setTemplate({c}, t);
+        QCOMPARE(u.d()->page(c).tpl.kind, Template::Dots);
+    }
     void holdPenAndDoubleTap()
     {
         Ui u;

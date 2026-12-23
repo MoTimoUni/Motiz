@@ -197,7 +197,7 @@ private:
     QRectF m_addRect;          // "+ Seite" am Ende
     int m_cols = 1, m_curPage = 0;
     bool m_dark = false, m_fit = true;
-    QTimer m_settle, m_fling;
+    QTimer m_settle, m_fling, m_hoverEnd;
     QPointF m_vel;
     QElapsedTimer m_flingClock;
 

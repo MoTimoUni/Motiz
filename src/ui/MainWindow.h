@@ -20,6 +20,7 @@ class QMenu;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
+    friend class TestUiMore;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
