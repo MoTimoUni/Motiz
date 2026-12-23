@@ -1,0 +1,263 @@
+#pragma once
+// Zeichenfläche: zeigt das Dokument und verarbeitet Stift, Finger und Maus.
+// Intern wird in Gerätepixeln gerechnet, damit alles auch bei krummer Skalierung scharf bleibt.
+
+#include "Tiles.h"
+#include "core/Document.h"
+#include "core/ToolState.h"
+
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QWidget>
+
+class QTextEdit;
+class QTouchEvent;
+
+class Canvas : public QWidget {
+    Q_OBJECT
+public:
+    explicit Canvas(ToolState *tools, QWidget *parent = nullptr);
+    ~Canvas() override;
+
+    void setDocument(Document *doc);
+    Document *document() const { return m_doc; }
+    TileRenderer &tiles() { return m_tiles; }
+
+    // --- Ansicht
+    struct View {
+        double scale = 0;
+        QPointF offset;
+    };
+    View view() const { return {m_scale / dpr(), m_off / dpr()}; }
+    void setView(const View &v);
+    double zoomPercent() const;
+    void setZoomPercent(double pct);
+    void zoomBy(double factor);
+    void fitWidth();
+    void fitPage();
+    int currentPage() const { return m_curPage; }
+    int visiblePageCount() const;
+    void goToPage(int i, double yPt = -1);
+    void ensureVisible(int page, const QRectF &r);
+    void setTwoColumns(bool on);
+    bool twoColumns() const { return m_cols == 2; }
+    void setDark(bool on);
+    QPointF mapFromPage(int page, const QPointF &pt) const { return toDev(page, pt) / dpr(); }
+
+    // --- Auswahl
+    bool hasSelection() const { return !m_sel.items.isEmpty(); }
+    const ItemList &selection() const { return m_sel.items; }
+    int selectionPage() const;
+    QRect selectionRect() const;          // in Widget-Koordinaten
+    void clearSelection();
+    void selectAll();
+    void select(int page, const ItemList &items);
+    void deleteSelection();
+    void copySelection();
+    void cutSelection();
+    void duplicateSelection();
+    void paste();
+    void raiseSelection(bool front);
+    // Eigenschaften der ausgewählten Objekte ändern
+    void modifySelection(const std::function<void(Item &)> &f);
+    // Neues Objekt mittig in die sichtbare Fläche legen und auswählen
+    void placeItem(Item item, QSizeF size);
+    bool insertImage(const QByteArray &data);
+    Q_INVOKABLE void editSelected();      // Text bzw. erste Zelle der Auswahl bearbeiten
+    void insertPdfObject(const std::shared_ptr<PdfSource> &src, int page);
+    void finishEditing();                 // offenes Textfeld übernehmen
+    bool isEditing() const { return m_editor; }
+    bool isDrawing() const { return m_action != Action::None; }
+
+    // --- Suche
+    void setSearchHits(const QHash<quint64, QVector<QRectF>> &hits);
+    void setActiveHit(quint64 page, const QVector<QRectF> &rects);
+
+    // Zuletzt benutzter Stift (für die Handballenerkennung in anderen Widgets)
+    static bool penActive();
+    void penLeft();                       // Stift ist außer Reichweite: Zeiger ausblenden
+
+signals:
+    void viewChanged();
+    void currentPageChanged(int page);
+    void selectionChanged();
+    void addPageRequested();
+    void contextMenuRequested(const QPoint &pos);
+    void textCopied(const QString &text);
+    void message(const QString &text);
+
+protected:
+    bool event(QEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
+    void tabletEvent(QTabletEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
+    void wheelEvent(QWheelEvent *e) override;
+    void leaveEvent(QEvent *e) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+
+private:
+    enum class Action {
+        None, Stroke, Erase, Lasso, Move, Scale, Side, Rotate, Endpoint, TableLine, ShapeDrag, TextMark, SnipDrag, Pan
+    };
+    enum class Src { Pen, Mouse, Finger };
+    struct Input {
+        QPointF pos;            // Gerätepixel
+        double pressure = -1;   // <0: Gerät kennt keinen Druck
+        Src src = Src::Mouse;
+        Qt::KeyboardModifiers mods;
+        quint64 time = 0;
+    };
+
+    double dpr() const { return devicePixelRatioF(); }
+    QSizeF devSize() const { return QSizeF(size()) * dpr(); }
+
+    // --- Layout
+    void relayout();
+    void clampOffset();
+    QPoint originDev(int page) const;                  // Lage von (0,0) der Seite im Fenster
+    QRect pageDev(int page) const;
+    QPointF toPage(int page, const QPointF &dev) const;
+    QPointF toDev(int page, const QPointF &pt) const;
+    QRectF toDev(int page, const QRectF &r) const;
+    QTransform pageToDev(int page) const;
+    int pageAt(const QPointF &dev, bool nearest) const;
+    void setScale(double s, const QPointF &anchorDev);
+    void scrollBy(const QPointF &d);
+    void updateCurrentPage();
+    void settleZoom();
+    double fitScale(bool wholePage) const;
+    void updateDev(const QRectF &dev);
+    PagePtr shownPage(int i) const;                    // ohne die gerade angehobenen Objekte
+
+    // --- Zeichnen
+    void paintPage(QPainter &p, int i, const QRect &clip);
+    void paintSelection(QPainter &p);
+    void requestTiles();
+
+    // --- Eingabe
+    void press(const Input &in, Tool tool);
+    void move(const Input &in);
+    void release(const Input &in);
+    void cancelAction();
+    void touch(QTouchEvent *e);
+    void hover(const QPointF &dev, bool pen);
+    bool followLink(const QPointF &dev);
+
+    // --- Strich
+    void beginStroke(const Input &in, int page);
+    void addStrokePoint(const Input &in, bool last);
+    void drawLive(int from);
+    void redrawLive();
+    void clearLive();
+    void endStroke();
+    void holdElapsed();
+
+    // --- Radierer
+    void eraseAt(const QPointF &fromDev, const QPointF &toDev);
+
+    // --- Auswahl
+    struct Selection {
+        quint64 page = 0;
+        ItemList items;
+    };
+    enum Handle { HNone = -1, HTL, HTR, HBR, HBL, HTop, HRight, HBottom, HLeft, HRotate, HP0, HP1 };
+    bool singleBox() const;
+    bool singleLine() const;
+    QPolygonF selectionOutline() const;                // Seite, vier Ecken
+    QVector<QPair<int, QPointF>> handles() const;      // Gerätepixel
+    void beginTransform(const Input &in, Action a, int handle);
+    void updateTransform(const Input &in);
+    void endTransform(const Input &in);
+    void lift(bool on);
+    void finishLasso();
+    ItemPtr itemAt(int page, const QPointF &pt, double radius) const;
+    void validateSelection();
+
+    // --- Text
+    void editText(int page, const QPointF &pt, const ItemPtr &existing);
+    void editCell(int page, const ItemPtr &table, int cell);
+    void placeEditor();
+
+    // --- Textmarkierung
+    void updateTextMark(const QPointF &pt);
+
+    ToolState *m_tools;
+    QPointer<Document> m_doc;
+    TileRenderer m_tiles;
+
+    // Ansicht
+    double m_scale = 1, m_tileScale = 1, m_prevTileScale = 0;
+    QPointF m_off;
+    QVector<QRectF> m_rects;   // Seiten in Dokument-Punkten
+    QSizeF m_docSize;
+    QRectF m_addRect;          // "+ Seite" am Ende
+    int m_cols = 1, m_curPage = 0;
+    bool m_dark = false, m_fit = true;
+    QTimer m_settle, m_fling;
+    QPointF m_vel;
+    QElapsedTimer m_flingClock;
+
+    // Laufende Aktion
+    Action m_action = Action::None;
+    Src m_actionSrc = Src::Mouse;
+    int m_page = 0;
+    Input m_start, m_last;
+
+    // Strich
+    PenPreset m_pen;
+    QVector<StrokePoint> m_pts;     // Seitenkoordinaten, geglättet
+    double m_simPressure = 0.4;
+    QImage m_live;
+    QRect m_liveRect;
+    double m_liveOpacity = 1;
+    bool m_liveMultiply = false;
+    ItemPtr m_liveItem;             // Vorschau für Formen und erkannte Striche
+    QTimer m_hold;
+    QPointF m_holdPos;
+    bool m_recognized = false;
+
+    // Auswahl
+    Selection m_sel;
+    bool m_lifted = false;
+    int m_handle = HNone;
+    QTransform m_xf;                // laufende Verschiebung/Skalierung (Seite)
+    ItemList m_changed;             // laufende Fassung bei Einzelobjekten
+    QImage m_selImage;
+    QRectF m_selImageRect;
+    QPolygonF m_lasso;              // Gerätepixel
+    mutable PagePtr m_shownCache, m_shownOf;
+
+    // Textmarkierung
+    std::shared_ptr<const TextPage> m_text;
+    int m_textFrom = -1, m_textTo = -1;
+
+    // Zeiger
+    QPointF m_hover;
+    bool m_hoverOn = false;
+
+    // Finger
+    QHash<int, QPointF> m_fingers;
+    double m_pinchDist = 0;
+    QPointF m_pinchMid;
+    QElapsedTimer m_touchClock, m_tapClock;
+    QPointF m_tapPos;
+    int m_maxFingers = 0;
+    double m_touchTravel = 0;
+    bool m_touchBlocked = false;
+
+    // Textfeld
+    QTextEdit *m_editor = nullptr;
+    int m_editPage = 0;
+    ItemPtr m_editItem;
+    int m_editCell = -1;
+    Item m_editStyle;
+
+    // Suche
+    QHash<quint64, QVector<QRectF>> m_hits;
+    quint64 m_activeHitPage = 0;
+    QVector<QRectF> m_activeHit;
+};

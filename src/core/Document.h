@@ -1,0 +1,107 @@
+#pragma once
+// Ein geöffnetes Dokument: Zustand, Undo/Redo und automatisches Speichern.
+
+#include "model/DocState.h"
+#include "pdf/PdfSource.h"
+
+#include <QDateTime>
+#include <QObject>
+#include <QTimer>
+
+struct WriteOptions;
+
+// Ordner und Dateinamen
+namespace paths {
+QString library();                          // eigener Notizordner (Standard ~/Notizblatt)
+void setLibrary(const QString &dir);
+QString recovery();                         // Sicherungen, wenn das Speichern scheitert
+QString freeName(const QString &wanted);    // hängt " 2", " 3" ... an, falls belegt
+bool writeAtomically(const QString &path, const QByteArray &data, QString *error);
+}
+
+class Document : public QObject {
+    Q_OBJECT
+public:
+    enum SaveState { Clean, Dirty, Saving, Failed };
+
+    Document(DocState state, const QString &path, QObject *parent = nullptr);
+    ~Document() override;
+
+    const DocState &state() const { return m_state; }
+    int pageCount() const { return m_state.pages.size(); }
+    const PageState &page(int i) const { return *m_state.pages[i]; }
+    int indexOf(quint64 pageId) const;
+    QString path() const { return m_path; }
+    QString title() const;
+
+    // --- Änderungen
+    void setItems(int page, const ItemList &items, const QRectF &dirty);
+    void addItems(int page, const ItemList &items);
+    void apply(DocState next);                 // Seiten geändert
+    void beginGesture();                       // mehrere Änderungen = ein Undo-Schritt
+    void endGesture();
+    bool canUndo() const { return !m_undo.isEmpty(); }
+    bool canRedo() const { return !m_redo.isEmpty(); }
+    void undo();
+    void redo();
+
+    // --- Seiten
+    void insertPages(int at, QVector<PagePtr> pages);
+    void removePages(QVector<int> idx);
+    void movePages(QVector<int> idx, int before);
+    void duplicatePages(QVector<int> idx);
+    void rotatePages(const QVector<int> &idx, int degrees);
+    void setExtension(const QVector<int> &idx, const Extension &e);
+    void setTemplate(const QVector<int> &idx, const Template &t);
+    // Objekte fest in die Seite übernehmen; false bei Fehler
+    bool flatten(const QVector<int> &idx, QString *error);
+
+    // --- Speichern
+    SaveState saveState() const { return m_save; }
+    QString saveError() const { return m_error; }
+    void saveSoon();
+    bool saveNow();                            // wartet, bis alles auf der Platte ist
+    bool saveAs(const QString &path, QString *error);
+    bool rename(const QString &newTitle, QString *error);
+    void setAutosave(bool on) { m_autosave = on; }
+    bool hasUnsavedChanges() const { return m_dirtyRev != m_savedRev; }
+    // Prüft, ob die Datei von außen geändert wurde, und lädt sie dann neu
+    void checkExternalChange();
+
+signals:
+    void itemsChanged(quint64 pageId, const QRectF &dirty);
+    void structureChanged();
+    void undoChanged();
+    void saveStateChanged();
+    void pathChanged();
+    void notice(const QString &message);
+    void saved(const QString &path);
+
+private:
+    void commit(DocState next);
+    void restore(const DocState &to);
+    void startSave();
+    void finishSave(quint64 rev, const QByteArray &bytes, const QString &error, qint64 ms);
+    bool store(const QByteArray &bytes, QString *error);
+    void touch();
+    struct Stamp {
+        qint64 size = -1;
+        QDateTime time;
+        bool operator==(const Stamp &) const = default;
+    };
+    static Stamp stampOf(const QString &path);
+
+    DocState m_state;
+    QString m_path;
+    QVector<DocState> m_undo, m_redo;
+    bool m_gesture = false, m_gestureChanged = false;
+    DocState m_gestureStart;
+
+    QTimer m_timer;
+    SaveState m_save = Clean;
+    QString m_error;
+    bool m_autosave = true, m_running = false, m_backupDone = false;
+    quint64 m_dirtyRev = 0, m_savedRev = 0;
+    qint64 m_lastSaveMs = 0;
+    Stamp m_stamp;
+};

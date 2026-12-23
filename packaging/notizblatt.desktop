@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Notizblatt
+GenericName=PDF-Notizen
+Comment=Mit dem Stift in PDFs schreiben und Notizen anlegen
+Exec=notizblatt %F
+Icon=notizblatt
+Terminal=false
+Categories=Office;Education;Graphics;
+MimeType=application/pdf;
+Keywords=PDF;Notizen;Stift;Annotation;
+StartupNotify=true

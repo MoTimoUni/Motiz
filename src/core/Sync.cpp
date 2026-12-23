@@ -1,0 +1,555 @@
+#include "Sync.h"
+
+#include "Document.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStorageInfo>
+#include <QTemporaryDir>
+
+static const QString kMarker = QStringLiteral(".notizblatt-abgleich");
+static const QString kTrash = QStringLiteral("Papierkorb");
+static const QString kTmp = QStringLiteral(".nbtmp-");
+
+static bool wanted(const QString &rel)
+{
+    if (!rel.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive) || rel.startsWith(kTrash + "/"))
+        return false;
+    for (const auto &part : QStringView(rel).split(u'/'))
+        if (part.startsWith(u'.'))
+            return false;
+    return true;
+}
+
+static RemoteFile statFile(const QString &p)
+{
+    const QFileInfo f(p);
+    return {f.size(), f.lastModified().toSecsSinceEpoch()};
+}
+
+static FileMap listFolder(const QString &root)
+{
+    FileMap out;
+    const QDir base(root);
+    QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString rel = base.relativeFilePath(it.next());
+        if (wanted(rel))
+            out.insert(rel, {it.fileInfo().size(), it.fileInfo().lastModified().toSecsSinceEpoch()});
+    }
+    return out;
+}
+
+static QByteArray hashOf(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    h.addData(&f);
+    return h.result();
+}
+
+// Kopie über eine Zwischendatei, damit nie eine halbe Datei am Ziel liegt
+static bool copyAtomic(const QString &from, const QString &to, QString *err)
+{
+    const QFileInfo t(to);
+    QDir().mkpath(t.path());
+    const QString tmp = t.path() + "/" + kTmp + t.fileName();
+    QFile::remove(tmp);
+    QFile in(from);
+    if (!in.copy(tmp)) {
+        *err = QStringLiteral("%1: %2").arg(t.fileName(), in.errorString());
+        QFile::remove(tmp);
+        return false;
+    }
+    if (QFileInfo(tmp).size() != QFileInfo(from).size()) {
+        *err = QStringLiteral("%1: unvollständig kopiert").arg(t.fileName());
+        QFile::remove(tmp);
+        return false;
+    }
+    // rename(2) ersetzt atomar; QFile::rename überschreibt nicht, daher std::rename
+    if (std::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(to).constData()) != 0) {
+        *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
+        QFile::remove(tmp);
+        return false;
+    }
+    return true;
+}
+
+static QString stamped(const QString &rel)
+{
+    const QFileInfo f(rel);
+    const QString dir = f.path() == "." ? QString() : f.path() + "/";
+    return dir + QDateTime::currentDateTime().toString("yyyy-MM-dd HHmmss ") + f.fileName();
+}
+
+// ---------------------------------------------------------------- Ordner
+
+namespace {
+class FolderBackend : public SyncBackend {
+public:
+    explicit FolderBackend(QString r) : root(std::move(r)) {}
+    bool list(FileMap &out, bool &initialized, QString *err) override
+    {
+        if (!QFileInfo(root).isDir()) {
+            // Der Elternordner muss da sein, sonst ist pCloud Drive nicht eingehängt
+            initialized = false;
+            if (!QFileInfo(QFileInfo(root).path()).isDir()) {
+                *err = QStringLiteral("pCloud Drive ist nicht erreichbar.");
+                return false;
+            }
+            return true;
+        }
+        initialized = QFileInfo::exists(root + "/" + kMarker);
+        out = listFolder(root);
+        return true;
+    }
+    bool init(QString *err) override
+    {
+        if (!QDir().mkpath(root)) {
+            *err = QStringLiteral("Ordner kann nicht angelegt werden: ") + root;
+            return false;
+        }
+        return paths::writeAtomically(root + "/" + kMarker, "Notizblatt gleicht diesen Ordner ab.\n", err);
+    }
+    bool get(const QString &rel, const QString &to, QString *err) override { return copyAtomic(root + "/" + rel, to, err); }
+    bool put(const QString &from, const QString &rel, QString *err) override { return copyAtomic(from, root + "/" + rel, err); }
+    bool trash(const QString &rel, QString *err) override
+    {
+        const QString to = root + "/" + kTrash + "/" + stamped(rel);
+        QDir().mkpath(QFileInfo(to).path());
+        if (QFile::rename(root + "/" + rel, to))
+            return true;
+        *err = QStringLiteral("Konnte nicht in den Papierkorb: ") + rel;
+        return false;
+    }
+    bool stat(const QString &rel, RemoteFile &out, QString *) override
+    {
+        out = statFile(root + "/" + rel);
+        return true;
+    }
+
+private:
+    QString root;
+};
+
+// ---------------------------------------------------------------- rclone
+
+class RcloneBackend : public SyncBackend {
+public:
+    RcloneBackend(QString r, QString prog) : remote(std::move(r)), program(std::move(prog)) {}
+
+    bool list(FileMap &out, bool &initialized, QString *err) override
+    {
+        QByteArray o;
+        initialized = false;
+        int code = 0;
+        if (!run({"lsjson", "-R", "--files-only", remote}, &o, err, &code)) {
+            if (code == 3) { // Ordner gibt es noch nicht
+                err->clear();
+                return true;
+            }
+            return false;
+        }
+        const QJsonArray arr = QJsonDocument::fromJson(o).array();
+        for (const auto &v : arr) {
+            const QJsonObject f = v.toObject();
+            const QString p = f["Path"].toString();
+            if (p == kMarker)
+                initialized = true;
+            if (wanted(p))
+                out.insert(p, parse(f));
+        }
+        return true;
+    }
+    bool init(QString *err) override
+    {
+        QTemporaryDir d;
+        const QString f = d.filePath("m");
+        return paths::writeAtomically(f, "Notizblatt gleicht diesen Ordner ab.\n", err) &&
+               run({"copyto", f, remote + "/" + kMarker}, nullptr, err);
+    }
+    bool get(const QString &rel, const QString &to, QString *err) override
+    {
+        const QFileInfo t(to);
+        QDir().mkpath(t.path());
+        const QString tmp = t.path() + "/" + kTmp + t.fileName();
+        if (!run({"copyto", remote + "/" + rel, tmp}, nullptr, err))
+            return false;
+        if (std::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(to).constData()) != 0) {
+            *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
+            return false;
+        }
+        return true;
+    }
+    bool put(const QString &from, const QString &rel, QString *err) override
+    {
+        return run({"copyto", "--no-check-dest", from, remote + "/" + rel}, nullptr, err);
+    }
+    bool trash(const QString &rel, QString *err) override
+    {
+        return run({"moveto", remote + "/" + rel, remote + "/" + kTrash + "/" + stamped(rel)}, nullptr, err);
+    }
+    bool stat(const QString &rel, RemoteFile &out, QString *err) override
+    {
+        QByteArray o;
+        if (!run({"lsjson", "--files-only", remote + "/" + rel}, &o, err))
+            return false;
+        const QJsonArray a = QJsonDocument::fromJson(o).array();
+        if (a.isEmpty())
+            return false;
+        out = parse(a[0].toObject());
+        return true;
+    }
+
+private:
+    static RemoteFile parse(const QJsonObject &f)
+    {
+        return {f["Size"].toInteger(), QDateTime::fromString(f["ModTime"].toString(), Qt::ISODateWithMs).toSecsSinceEpoch()};
+    }
+    bool run(const QStringList &args, QByteArray *out, QString *err, int *code = nullptr)
+    {
+        QProcess p;
+        p.start(program, QStringList{"--contimeout", "15s", "--timeout", "60s", "--retries", "2"} + args);
+        if (!p.waitForStarted(5000)) {
+            *err = QStringLiteral("rclone ist nicht installiert.");
+            return false;
+        }
+        if (!p.waitForFinished(10 * 60 * 1000)) {
+            p.kill();
+            *err = QStringLiteral("Zeitüberschreitung bei der Übertragung.");
+            return false;
+        }
+        if (code)
+            *code = p.exitCode();
+        if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+            const QString e = QString::fromUtf8(p.readAllStandardError()).trimmed();
+            *err = e.contains("dial tcp") || e.contains("no such host") ? QStringLiteral("Keine Verbindung zu pCloud.")
+                                                                      : e.section(u'\n', -1).left(200);
+            return false;
+        }
+        if (out)
+            *out = p.readAllStandardOutput();
+        return true;
+    }
+    QString remote, program;
+};
+} // namespace
+
+std::unique_ptr<SyncBackend> folderBackend(const QString &root) { return std::make_unique<FolderBackend>(root); }
+std::unique_ptr<SyncBackend> rcloneBackend(const QString &remote, const QString &program)
+{
+    return std::make_unique<RcloneBackend>(remote, program);
+}
+
+// ---------------------------------------------------------------- Abgleich
+
+namespace {
+struct Entry {
+    RemoteFile l, r;
+};
+using Db = QMap<QString, Entry>;
+
+Db loadDb(const QString &file)
+{
+    Db db;
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return db;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    for (auto it = o.begin(); it != o.end(); ++it) {
+        const QJsonArray a = it.value().toArray();
+        db.insert(it.key(), {{a[0].toInteger(), a[1].toInteger()}, {a[2].toInteger(), a[3].toInteger()}});
+    }
+    return db;
+}
+
+void saveDb(const QString &file, const Db &db)
+{
+    QJsonObject o;
+    for (auto it = db.begin(); it != db.end(); ++it)
+        o[it.key()] = QJsonArray{it->l.size, it->l.mtime, it->r.size, it->r.mtime};
+    paths::writeAtomically(file, QJsonDocument(o).toJson(QJsonDocument::Compact), nullptr);
+}
+} // namespace
+
+SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile, const QString &localTrash, bool allowMass,
+                    const std::atomic_bool *cancel)
+{
+    SyncResult res;
+    Db db = loadDb(dbFile);
+    FileMap remote;
+    bool initialized = false;
+    if (!QFileInfo(root).isDir()) {
+        res.error = QStringLiteral("Der Notizordner fehlt: ") + root;
+        return res;
+    }
+    if (!be.list(remote, initialized, &res.error))
+        return res;
+    if (!initialized) {
+        if (!db.isEmpty()) {
+            // Früher gab es hier schon einen Abgleich: vermutlich falscher oder nicht eingehängter Ordner
+            res.error = QStringLiteral("Der pCloud-Ordner sieht leer oder ausgetauscht aus. Zur Sicherheit wurde nichts verändert.");
+            return res;
+        }
+        if (!be.init(&res.error))
+            return res;
+    }
+    const FileMap local = listFolder(root);
+
+    // Notbremse gegen Massenlöschung
+    int gone = 0;
+    for (auto it = db.cbegin(); it != db.cend(); ++it)
+        gone += local.contains(it.key()) != remote.contains(it.key());
+    if (!allowMass && gone > 5 && gone * 2 > db.size()) {
+        res.error = QStringLiteral("%1 Dateien fehlen auf einer Seite. Zur Sicherheit wurde nichts gelöscht.").arg(gone);
+        return res;
+    }
+
+    QStringList all = local.keys();
+    for (const QString &k : remote.keys())
+        if (!local.contains(k))
+            all << k;
+    QString firstError;
+    auto fail = [&](const QString &e) {
+        if (firstError.isEmpty())
+            firstError = e;
+    };
+    auto record = [&](const QString &rel) {
+        RemoteFile r;
+        QString e;
+        if (be.stat(rel, r, &e))
+            db[rel] = {statFile(root + "/" + rel), r};
+        else
+            fail(e);
+        saveDb(dbFile, db); // nach jeder Datei, falls abgebrochen wird
+    };
+
+    for (const QString &rel : std::as_const(all)) {
+        if (cancel && *cancel) {
+            res.error = QStringLiteral("Abgebrochen");
+            return res;
+        }
+        const bool L = local.contains(rel), R = remote.contains(rel), known = db.contains(rel);
+        const QString lp = root + "/" + rel;
+        QString err;
+        auto upload = [&] {
+            // Während der Übertragung kann gespeichert werden; dann stimmt der Stand
+            // danach nicht mehr überein und der nächste Lauf holt es nach.
+            const RemoteFile before = statFile(lp);
+            if (!be.put(lp, rel, &err))
+                return fail(err);
+            ++res.up;
+            record(rel);
+            db[rel].l = before;
+            saveDb(dbFile, db);
+        };
+        auto download = [&] {
+            if (QFileInfo::exists(lp) && !(statFile(lp) == local.value(rel)))
+                return; // gerade eben lokal geändert, nächster Lauf entscheidet
+            if (!be.get(rel, lp, &err))
+                return fail(err);
+            ++res.down;
+            record(rel);
+        };
+
+        if (L && R) {
+            const bool cl = !known || !(local[rel] == db[rel].l), cr = !known || !(remote[rel] == db[rel].r);
+            if (!cl && !cr)
+                continue;
+            if (cl && !cr) {
+                upload();
+                continue;
+            }
+            if (cr && !cl) {
+                download();
+                continue;
+            }
+            // Beide geändert (oder erster Abgleich): Inhalt vergleichen
+            QTemporaryDir tmp;
+            const QString t = tmp.filePath("r.pdf");
+            if (!be.get(rel, t, &err)) {
+                fail(err);
+                continue;
+            }
+            if (hashOf(t) == hashOf(lp)) {
+                record(rel);
+                continue;
+            }
+            const QFileInfo f(lp);
+            const QString keep = paths::freeName(QStringLiteral("%1/%2 (pCloud-Fassung %3).pdf")
+                                                     .arg(f.path(), f.completeBaseName(), QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")));
+            if (!copyAtomic(t, keep, &err)) {
+                fail(err);
+                continue;
+            }
+            res.conflicts << QFileInfo(keep).fileName();
+            upload();
+            const QString krel = QDir(root).relativeFilePath(keep);
+            if (be.put(keep, krel, &err))
+                record(krel);
+        } else if (L) {
+            if (known && local[rel] == db[rel].l) {
+                // auf der anderen Seite gelöscht
+                const QString to = localTrash + "/" + stamped(rel);
+                QDir().mkpath(QFileInfo(to).path());
+                if (QFile::rename(lp, to) || (copyAtomic(lp, to, &err) && QFile::remove(lp))) {
+                    ++res.trashed;
+                    db.remove(rel);
+                } else {
+                    fail(err);
+                }
+            } else {
+                upload();
+            }
+        } else {
+            if (known && remote[rel] == db[rel].r) {
+                if (be.trash(rel, &err)) {
+                    ++res.trashed;
+                    db.remove(rel);
+                } else {
+                    fail(err);
+                }
+            } else {
+                download();
+            }
+        }
+    }
+    // Auf beiden Seiten verschwundene Dateien vergessen
+    for (const QString &k : db.keys())
+        if (!local.contains(k) && !remote.contains(k) && !QFileInfo::exists(root + "/" + k))
+            db.remove(k);
+    saveDb(dbFile, db);
+    res.error = firstError;
+    res.ok = firstError.isEmpty();
+    return res;
+}
+
+// ---------------------------------------------------------------- Einstellungen & Dienst
+
+SyncConfig SyncConfig::load()
+{
+    QSettings s;
+    SyncConfig c;
+    c.mode = Mode(std::clamp(s.value("sync/mode").toInt(), 0, 2));
+    c.folder = s.value("sync/folder").toString();
+    c.remote = s.value("sync/remote").toString();
+    return c;
+}
+
+void SyncConfig::save() const
+{
+    QSettings s;
+    s.setValue("sync/mode", int(mode));
+    s.setValue("sync/folder", folder);
+    s.setValue("sync/remote", remote);
+}
+
+QString findPCloudDrive()
+{
+    for (const QString &p : {QDir::homePath() + "/pCloudDrive", QDir::homePath() + "/pcloud", QDir::homePath() + "/pCloud Drive"})
+        if (QFileInfo(p).isDir())
+            return p;
+    for (const QStorageInfo &v : QStorageInfo::mountedVolumes())
+        if (v.rootPath().contains("pcloud", Qt::CaseInsensitive))
+            return v.rootPath();
+    return {};
+}
+
+SyncService::SyncService(QObject *parent) : QObject(parent)
+{
+    m_soon.setSingleShot(true);
+    m_soon.setInterval(4000);
+    connect(&m_soon, &QTimer::timeout, this, &SyncService::syncNow);
+    m_periodic.setInterval(2 * 60 * 1000);
+    connect(&m_periodic, &QTimer::timeout, this, &SyncService::syncNow);
+    reload();
+}
+
+SyncService::~SyncService()
+{
+    if (m_thread) {
+        *m_cancel = true;
+        m_thread->wait(8000);
+    }
+}
+
+void SyncService::reload()
+{
+    m_cfg = SyncConfig::load();
+    if (m_cfg.mode == SyncConfig::Off) {
+        m_periodic.stop();
+        m_soon.stop();
+        m_state = Off;
+        m_message = tr("Kein pCloud-Abgleich eingerichtet");
+        emit stateChanged();
+    } else {
+        m_periodic.start();
+        syncNow();
+    }
+}
+
+void SyncService::syncSoon()
+{
+    if (m_cfg.mode != SyncConfig::Off)
+        m_soon.start();
+}
+
+void SyncService::syncNow()
+{
+    if (m_cfg.mode == SyncConfig::Off)
+        return;
+    if (m_thread) {
+        m_again = true;
+        return;
+    }
+    m_state = Running;
+    m_message = tr("Gleiche mit pCloud ab …");
+    emit stateChanged();
+    const SyncConfig cfg = m_cfg;
+    const QString root = paths::library();
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    // Eigene Datenbank pro Ziel, damit ein Wechsel nichts durcheinanderbringt
+    const QString id = QString::fromLatin1(QCryptographicHash::hash((root + "|" + cfg.folder + "|" + cfg.remote + "|" + QString::number(cfg.mode)).toUtf8(),
+                                                                    QCryptographicHash::Sha1).toHex().left(12));
+    m_cancel = std::make_shared<std::atomic_bool>(false);
+    const auto cancel = m_cancel;
+    m_thread = QThread::create([this, cfg, root, data, id, cancel] {
+        const auto be = cfg.mode == SyncConfig::Folder ? folderBackend(cfg.folder) : rcloneBackend(cfg.remote);
+        const SyncResult r = syncOnce(root, *be, data + "/abgleich-" + id + ".json", data + "/Papierkorb", false, cancel.get());
+        QMetaObject::invokeMethod(this, [this, r] { finished(r); });
+    });
+    m_thread->start(QThread::LowPriority);
+}
+
+void SyncService::finished(const SyncResult &r)
+{
+    m_thread->wait();
+    m_thread->deleteLater();
+    m_thread = nullptr;
+    if (r.ok) {
+        m_state = Idle;
+        m_message = tr("Mit pCloud abgeglichen um %1").arg(QTime::currentTime().toString("HH:mm"));
+    } else {
+        m_state = Error;
+        m_message = r.error;
+    }
+    emit stateChanged();
+    if (r.down || r.trashed || !r.conflicts.isEmpty())
+        emit filesChanged();
+    if (!r.conflicts.isEmpty())
+        emit conflicts(r.conflicts);
+    if (m_again) {
+        m_again = false;
+        syncSoon();
+    }
+}
