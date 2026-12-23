@@ -1,0 +1,433 @@
+#include "Files.h"
+
+#include "Theme.h"
+#include "Tiles.h"
+#include "core/Document.h"
+#include "core/Sync.h"
+
+#include <QContextMenuEvent>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPainter>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStandardItemModel>
+#include <QStandardPaths>
+#include <QStorageInfo>
+#include <QStyledItemDelegate>
+
+using theme::colors;
+
+enum { PathRole = Qt::UserRole + 1, DirRole, SubRole };
+
+// ================================================================ Vorschaubilder
+
+Thumbs *Thumbs::get()
+{
+    static QPointer<Thumbs> t;
+    if (!t)
+        t = new Thumbs(qApp);
+    return t;
+}
+
+Thumbs::~Thumbs()
+{
+    m_pool.clear();
+    m_pool.waitForDone();
+}
+
+QPixmap Thumbs::of(const QFileInfo &f)
+{
+    const QString path = f.absoluteFilePath(), key = path + "|" + QString::number(f.lastModified().toMSecsSinceEpoch());
+    if (const auto it = m_map.constFind(key); it != m_map.cend())
+        return *it;
+    // pCloud lädt Dateien erst beim Lesen; große Dateien dort nicht nur für ein Bildchen holen
+    if (m_asked.contains(key) || (path.contains("pcloud", Qt::CaseInsensitive) && f.size() > 8 << 20))
+        return {};
+    m_asked << key;
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/seiten2/" +
+                          QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex()) + ".png";
+    QPointer<Thumbs> self(this);
+    m_pool.start([=] {
+        QImage img(cache);
+        if (img.isNull()) {
+            if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
+                QFile file(path);
+                if (!file.open(QIODevice::ReadOnly))
+                    return;
+                const auto src = PdfSource::open(file.readAll());
+                if (!src)
+                    return;
+                const PagePtr p = PdfSource::stateFor(src).pages.first();
+                const QRectF r = p->rect();
+                img = TileRenderer::renderPage(*p, std::min(520 / r.width(), 1400 / r.height()));
+            } else {
+                QImageReader rd(path);
+                rd.setAutoTransform(true);
+                const QSize s = rd.size();
+                if (s.isValid() && s.width() > 520)
+                    rd.setScaledSize(s.scaled(520, 1400, Qt::KeepAspectRatio));
+                img = rd.read();
+            }
+            if (img.isNull())
+                return;
+            QDir().mkpath(QFileInfo(cache).path());
+            img.save(cache);
+        }
+        QMetaObject::invokeMethod(qApp, [=] {
+            if (!self)
+                return;
+            self->m_map.insert(key, QPixmap::fromImage(img));
+            emit self->ready(path);
+        });
+    });
+    return {};
+}
+
+// ================================================================ Karten
+
+namespace {
+QString friendlyTime(const QDateTime &t)
+{
+    const qint64 d = t.date().daysTo(QDate::currentDate());
+    if (d == 0)
+        return FileGrid::tr("Heute, %1").arg(t.toString("HH:mm"));
+    if (d == 1)
+        return FileGrid::tr("Gestern, %1").arg(t.toString("HH:mm"));
+    if (d > 1 && d < 7)
+        return QLocale().dayName(t.date().dayOfWeek()) + t.toString(", HH:mm");
+    return t.toString("dd.MM.yyyy");
+}
+
+QRect moreRect(const QRect &cell) { return QRect(cell.right() - 53, cell.bottom() - 57, 48, 48); }
+
+class CardDelegate : public QStyledItemDelegate {
+public:
+    bool menu;
+    CardDelegate(bool m, QObject *p) : QStyledItemDelegate(p), menu(m) {}
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return static_cast<QListView *>(parent())->gridSize(); }
+    void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
+    {
+        const theme::Colors &c = colors();
+        const QRectF r = QRectF(o.rect).adjusted(8, 8, -8, -8);
+        const bool dir = i.data(DirRole).toBool();
+        p->save();
+        p->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        theme::shadow(*p, r, 18, 1);
+        p->setPen(Qt::NoPen);
+        p->setBrush(c.panel);
+        p->drawRoundedRect(r, 18, 18);
+        const QRectF top(r.x(), r.y(), r.width(), r.height() - 62);
+        QPainterPath clip;
+        clip.addRoundedRect(r, 18, 18);
+        p->setClipPath(clip);
+        p->fillRect(top, dir ? c.soft : c.field);
+        const QPixmap pm = dir ? QPixmap() : Thumbs::get()->of(QFileInfo(i.data(PathRole).toString()));
+        if (!pm.isNull()) {
+            // Blatt liegt mit etwas Rand in der Karte und läuft unten hinaus: so ist der Anfang der Seite lesbar
+            const bool wide = pm.width() > pm.height() * 1.15;
+            QRectF t(top.x() + 14, top.y() + 14, top.width() - 28, 0);
+            t.setHeight(t.width() * pm.height() / pm.width());
+            if (wide)
+                t.moveCenter(top.center());
+            p->setClipPath(clip & [&] { QPainterPath q; q.addRect(top); return q; }());
+            theme::shadow(*p, t, 3, 1);
+            const double k = p->device()->devicePixelRatioF();
+            const QSize px = (t.size() * k).toSize();
+            p->drawPixmap(t, px.width() < pm.width() * 0.75 ? pm.scaled(px, Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : pm, QRectF());
+        } else {
+            theme::icon(*p, dir ? "folder" : i.data(PathRole).toString().endsWith(".pdf", Qt::CaseInsensitive) ? "pdf" : "image", top.center(), dir ? 60 : 42,
+                        dir ? c.accent : c.dim);
+        }
+        p->setClipPath(clip);
+        const QRectF t(r.x() + 14, top.bottom() + 11, r.width() - 28 - (menu ? 34 : 0), 20);
+        const QFont f = theme::font(14, 650);
+        p->setFont(f);
+        p->setPen(c.text);
+        p->drawText(t, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f).elidedText(i.data(Qt::DisplayRole).toString(), Qt::ElideRight, int(t.width())));
+        const QFont f2 = theme::font(12, 450);
+        p->setFont(f2);
+        p->setPen(c.dim);
+        p->drawText(t.translated(0, 20), Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f2).elidedText(i.data(SubRole).toString(), Qt::ElideRight, int(t.width())));
+        if (menu)
+            theme::icon(*p, "more", QRectF(moreRect(o.rect)).center(), 22, c.dim);
+        p->restore();
+    }
+};
+} // namespace
+
+FileGrid::FileGrid(bool menu, QWidget *parent) : QListView(parent), m_menu(menu), m_model(new QStandardItemModel(this))
+{
+    setModel(m_model);
+    setItemDelegate(new CardDelegate(menu, this));
+    setViewMode(IconMode);
+    setResizeMode(Adjust);
+    setMovement(Static);
+    setSelectionMode(NoSelection);
+    setEditTriggers(NoEditTriggers);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    viewport()->setAutoFillBackground(false);
+    Flick::on(this)->held = [this](const QPoint &p) {
+        if (const QModelIndex i = indexAt(p); i.isValid() && m_menu)
+            emit menuRequested(path(i.row()), menuRect(i.row()));
+    };
+    connect(Thumbs::get(), &Thumbs::ready, viewport(), qOverload<>(&QWidget::update));
+}
+
+void FileGrid::setFiles(const QVector<QFileInfo> &files)
+{
+    m_model->clear();
+    for (const QFileInfo &f : files) {
+        const bool pdf = f.suffix().compare("pdf", Qt::CaseInsensitive) == 0;
+        auto *it = new QStandardItem(pdf && !f.isDir() ? f.completeBaseName() : f.fileName());
+        it->setData(f.absoluteFilePath(), PathRole);
+        it->setData(f.isDir(), DirRole);
+        it->setData(f.isDir() ? tr("Ordner") : friendlyTime(f.lastModified()), SubRole);
+        m_model->appendRow(it);
+    }
+}
+
+int FileGrid::count() const { return m_model->rowCount(); }
+QString FileGrid::path(int r) const { return m_model->index(r, 0).data(PathRole).toString(); }
+QRect FileGrid::cardRect(int r) const { return visualRect(m_model->index(r, 0)).translated(viewport()->pos()); }
+QRect FileGrid::menuRect(int r) const { return moreRect(cardRect(r)); }
+
+void FileGrid::resizeEvent(QResizeEvent *e)
+{
+    // Karten füllen die Breite gleichmäßig
+    // Qt hält beim Umbrechen Platz für die Bildlaufleiste frei, auch wenn keine da ist
+    const int w = width() - 2 * frameWidth() - style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, verticalScrollBar()) - 4, cols = std::max(2, w / 196), cell = w / cols;
+    setGridSize({cell, std::clamp(int(cell * 1.18), 190, 262)});
+    QListView::resizeEvent(e);
+}
+
+void FileGrid::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton)
+        return;
+    const QModelIndex i = indexAt(e->pos());
+    if (!i.isValid() || e->pos().x() < 0)
+        return;
+    const QString p = path(i.row());
+    if (m_menu && moreRect(visualRect(i)).adjusted(-4, -4, 8, 8).contains(e->pos()))
+        emit menuRequested(p, menuRect(i.row()));
+    else
+        emit picked(p, i.data(DirRole).toBool());
+}
+
+void FileGrid::contextMenuEvent(QContextMenuEvent *e)
+{
+    if (const QModelIndex i = indexAt(e->pos()); i.isValid() && m_menu)
+        emit menuRequested(path(i.row()), menuRect(i.row()));
+}
+
+// ================================================================ Orte
+
+QVector<Place> places()
+{
+    QVector<Place> l{{"notebook", FileGrid::tr("Meine Notizen"), paths::library()}};
+    const SyncConfig s = SyncConfig::load();
+    const QString drive = findPCloudDrive();
+    if (!drive.isEmpty())
+        l << Place{"cloud", "pCloud", drive};
+    else if (s.mode == SyncConfig::Folder && QFileInfo(s.folder).isDir())
+        l << Place{"cloud", "pCloud", s.folder};
+    const QPair<QStandardPaths::StandardLocation, Place> std[] = {{QStandardPaths::DownloadLocation, {"download", FileGrid::tr("Downloads"), {}}},
+                                                                  {QStandardPaths::DocumentsLocation, {"docs", FileGrid::tr("Dokumente"), {}}},
+                                                                  {QStandardPaths::PicturesLocation, {"pics", FileGrid::tr("Bilder"), {}}},
+                                                                  {QStandardPaths::HomeLocation, {"user", FileGrid::tr("Persönlich"), {}}}};
+    for (const auto &e : std) {
+        Place p = e.second;
+        p.path = QStandardPaths::writableLocation(e.first);
+        if (!p.path.isEmpty() && QFileInfo(p.path).isDir() && std::none_of(l.begin(), l.end(), [&](const Place &q) { return q.path == p.path; }))
+            l << p;
+    }
+    for (const QStorageInfo &v : QStorageInfo::mountedVolumes())
+        if (v.isValid() && v.isReady() && (v.rootPath().startsWith("/media/") || v.rootPath().startsWith("/run/media/")))
+            l << Place{"usb", v.displayName(), v.rootPath()};
+    return l;
+}
+
+QString shortPath(const QString &path)
+{
+    const QString h = QDir::homePath();
+    return path == h ? QStringLiteral("~") : path.startsWith(h + "/") ? "~" + path.mid(h.size()) : path;
+}
+
+QVector<QFileInfo> listFolder(const QString &dir, const QStringList &patterns)
+{
+    QVector<QFileInfo> l;
+    const QDir d(dir);
+    for (const QFileInfo &f : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name | QDir::LocaleAware))
+        if (f.fileName() != "Originale")
+            l << f;
+    if (!patterns.isEmpty())
+        l += d.entryInfoList(patterns, QDir::Files | QDir::Readable, QDir::Time);
+    return l;
+}
+
+QStringList recentFiles()
+{
+    QStringList r;
+    for (const QString &p : QSettings().value("recent").toStringList())
+        if (QFileInfo::exists(p))
+            r << p;
+    return r;
+}
+
+// ================================================================ Auswahl
+
+FilePicker *FilePicker::choose(QWidget *w, Mode m, const QString &title, const QString &start, const std::function<void(const QString &)> &done)
+{
+    auto *p = new FilePicker(w, m, title, start, done);
+    p->open();
+    return p;
+}
+
+FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &start, const std::function<void(const QString &)> &done)
+    : Sheet(w, title, 1040, 900), m_mode(m), m_f(done)
+{
+    setObjectName("filepicker");
+    const bool narrow = uiRoot(w)->width() < 860;
+    auto *main = new QBoxLayout(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    main->setSpacing(narrow ? 10 : 16);
+    body()->addLayout(main, 1);
+
+    // Orte: Spalte links, im Hochformat eine Zeile zum Wischen
+    auto *pw = new QWidget;
+    pw->setObjectName("clear");
+    auto *pl = new QBoxLayout(narrow ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom, pw);
+    pl->setContentsMargins(0, 0, 0, 0);
+    pl->setSpacing(4);
+    QVector<Place> l = places();
+    if (m == Pdf)
+        l.prepend({"clock", tr("Zuletzt"), {}});
+    if (m == Image) // Bilder zuerst
+        std::stable_partition(l.begin(), l.end(), [](const Place &p) { return p.icon == "pics" || p.icon == "download"; });
+    for (const Place &p : std::as_const(l)) {
+        auto *b = new TextButton(p.name, TextButton::Plain, p.icon);
+        b->setLeft(true);
+        connect(b, &QAbstractButton::clicked, this, [this, p] { enter(p.path); });
+        pl->addWidget(b);
+        m_places << qMakePair(p.path, b);
+    }
+    pl->addStretch(1);
+    auto *area = new QScrollArea;
+    area->setFrameShape(QFrame::NoFrame);
+    area->setWidgetResizable(true);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->viewport()->setAutoFillBackground(false);
+    area->setWidget(pw);
+    pw->setAutoFillBackground(false);
+    narrow ? area->setFixedHeight(50) : area->setFixedWidth(196);
+    Flick::on(area);
+    main->addWidget(area);
+
+    auto *right = new QVBoxLayout;
+    right->setSpacing(8);
+    main->addLayout(right, 1);
+    auto *row = new QHBoxLayout;
+    row->setSpacing(6);
+    m_up = new IconButton("up", tr("Ordner darüber"));
+    m_up->setObjectName("pick-up");
+    connect(m_up, &QAbstractButton::clicked, this, [this] { enter(QFileInfo(m_dir).path()); });
+    row->addWidget(m_up);
+    m_crumb = new QLabel;
+    m_crumb->setObjectName("heading");
+    row->addWidget(m_crumb, 1);
+    m_mk = new IconButton("newfolder", tr("Neuer Ordner"));
+    connect(m_mk, &QAbstractButton::clicked, this, [this] {
+        Sheet::ask(this, tr("Neuer Ordner"), {}, {}, tr("Anlegen"), [this](const QString &n) {
+            const QString name = n.trimmed().replace('/', '-');
+            if (!name.isEmpty() && QDir(m_dir).mkdir(name))
+                enter(m_dir + "/" + name);
+        });
+    });
+    row->addWidget(m_mk);
+    m_mk->setVisible(m == Folder || m == Save);
+    right->addLayout(row);
+    m_grid = new FileGrid(false);
+    right->addWidget(m_grid, 1);
+    m_empty = dimLabel({});
+    m_empty->setAlignment(Qt::AlignCenter);
+    right->addWidget(m_empty, 1);
+    connect(m_grid, &FileGrid::picked, this, [this](const QString &p, bool dir) { dir ? enter(p) : accept(p); });
+
+    QString dir = start;
+    if (m == Save) {
+        const QFileInfo f(start);
+        dir = f.path();
+        m_name = new QLineEdit(f.completeBaseName());
+        m_name->setObjectName("pick-name");
+        right->addWidget(m_name);
+        addButton(tr("Hier speichern"), TextButton::Primary, [this] {
+            const QString n = m_name->text().trimmed().replace('/', '-');
+            if (n.isEmpty())
+                return m_name->setFocus();
+            accept(m_dir + "/" + n + (n.endsWith(".pdf", Qt::CaseInsensitive) ? "" : ".pdf"));
+        });
+    } else if (m == Folder) {
+        addButton(tr("Diesen Ordner nehmen"), TextButton::Primary, [this] { accept(m_dir); });
+    }
+    if (dir.isEmpty())
+        dir = QSettings().value(m == Image ? "pick/image" : m == Folder ? "pick/folder" : "pick/pdf").toString();
+    if (m == Pdf && dir.isEmpty() && !recentFiles().isEmpty())
+        enter({});
+    else
+        enter(QFileInfo(dir).isDir() ? dir : l[m == Pdf ? 1 : 0].path);
+}
+
+void FilePicker::enter(const QString &dir)
+{
+    m_dir = dir;
+    fill();
+    m_grid->verticalScrollBar()->setValue(0);
+}
+
+void FilePicker::fill()
+{
+    static const QStringList images = {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.svg"};
+    // Der engste passende Ort wird hervorgehoben
+    TextButton *best = nullptr;
+    int len = -1;
+    for (const auto &p : std::as_const(m_places)) {
+        const bool in = p.first == m_dir || (!p.first.isEmpty() && m_dir.startsWith(p.first + "/"));
+        if (in && p.first.size() > len) {
+            len = int(p.first.size());
+            best = p.second;
+        }
+    }
+    for (const auto &p : std::as_const(m_places))
+        p.second->setOn(p.second == best);
+    QVector<QFileInfo> l;
+    if (m_dir.isEmpty()) {
+        for (const QString &p : recentFiles())
+            l << QFileInfo(p);
+    } else {
+        l = listFolder(m_dir, m_mode == Image ? images : m_mode == Folder ? QStringList{} : QStringList{"*.pdf"});
+    }
+    m_up->setVisible(!m_dir.isEmpty() && m_dir != "/");
+    m_crumb->setText(m_dir.isEmpty() ? tr("Zuletzt benutzt") : shortPath(m_dir));
+    m_grid->setFiles(l);
+    m_grid->setVisible(!l.isEmpty());
+    m_empty->setVisible(l.isEmpty());
+    m_empty->setText(m_mode == Image ? tr("Hier sind keine Bilder.") : m_mode == Folder ? tr("Hier sind keine weiteren Ordner.") : tr("Hier sind keine PDFs."));
+}
+
+void FilePicker::accept(const QString &path)
+{
+    if (m_mode == Save && QFileInfo::exists(path) &&
+        !Sheet::confirm(this, tr("Datei ersetzen?"), tr("„%1“ gibt es hier schon.").arg(QFileInfo(path).fileName()), tr("Ersetzen"), true))
+        return;
+    if (!m_dir.isEmpty() && m_mode != Save)
+        QSettings().setValue(m_mode == Image ? "pick/image" : m_mode == Folder ? "pick/folder" : "pick/pdf", m_dir);
+    const auto f = m_f;
+    done();
+    f(path);
+}

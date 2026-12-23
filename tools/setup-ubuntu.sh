@@ -12,5 +12,5 @@ apt-get install -y -qq --no-install-recommends \
   libmujs-dev libgumbo-dev zlib1g-dev libbrotli-dev \
   rclone \
   qpdf poppler-utils xvfb xdotool weston \
-  fonts-dejavu-core fonts-noto-core
+  fonts-dejavu-core fonts-noto-core fonts-inter
 echo "FERTIG"

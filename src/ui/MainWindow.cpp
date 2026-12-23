@@ -1,6 +1,6 @@
 #include "MainWindow.h"
 
-#include "SettingsDialog.h"
+#include "Keyboard.h"
 #include "Theme.h"
 #include "pdf/PdfWriter.h"
 
@@ -8,45 +8,41 @@
 #include <QCloseEvent>
 #include <QDir>
 #include <QDragEnterEvent>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QLabel>
-#include <QMenu>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
-#include <QScrollArea>
-#include <QScroller>
 #include <QSettings>
 #include <QShortcut>
-#include <QSlider>
 #include <QStackedWidget>
-#include <QTabBar>
 #include <QThreadPool>
-#include <QToolButton>
 #include <QVBoxLayout>
 
-static QFrame *separator()
-{
-    auto *f = new QFrame;
-    f->setObjectName("line");
-    f->setFixedHeight(26);
-    return f;
-}
+namespace {
+class Header : public QWidget {
+public:
+    using QWidget::QWidget;
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), theme::colors().bar);
+        p.fillRect(0, height() - 1, width(), 1, theme::colors().border);
+    }
+};
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolState(this)), m_sync(new SyncService(this))
 {
     setWindowTitle("Notizblatt");
     setAcceptDrops(true);
     resize(1280, 860);
-    setMinimumSize(620, 460);
+    setMinimumSize(560, 460);
 
     auto *root = new QWidget;
-    root->setObjectName("bar");
+    root->setObjectName("root");
     setCentralWidget(root);
     auto *v = new QVBoxLayout(root);
     v->setContentsMargins(0, 0, 0, 0);
@@ -55,27 +51,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_canvas = new Canvas(m_tools);
     m_side = new Sidebar(m_canvas);
     m_start = new StartPage;
-
-    auto bar = [&](const char *name, int h) {
-        auto *w = new QWidget;
-        w->setObjectName(name);
-        w->setAttribute(Qt::WA_StyledBackground);
-        w->setFixedHeight(h);
-        auto *l = new QHBoxLayout(w);
-        l->setContentsMargins(8, 0, 8, 0);
-        l->setSpacing(2);
-        v->addWidget(w);
-        return l;
-    };
-    m_penPanel = new PenPanel(m_tools, root);
-    m_pagePanel = new PagePanel(m_tools, root);
-    m_extendPanel = new ExtendPanel(root);
-    m_tablePanel = new TablePanel(root);
-    buildTop(bar("topbar", 44));
-    auto *tl = bar("toolbar", 50);
-    m_toolbar = tl->parentWidget();
-    buildTools(tl);
-
+    m_header = new Header;
+    m_header->setFixedHeight(56);
+    v->addWidget(m_header);
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_start);
     auto *work = new QWidget;
@@ -90,33 +68,39 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     wl->addWidget(m_stage, 1);
     m_stack->addWidget(work);
     v->addWidget(m_stack, 1);
-    auto *bl = bar("bottombar", 40);
-    m_bottom = bl->parentWidget();
-    buildBottom(bl);
 
+    m_penPanel = new PenPanel(m_tools, root);
+    m_pagePanel = new PagePanel(m_tools, root);
+    m_extendPanel = new ExtendPanel(root);
+    m_tablePanel = new TablePanel(root);
+    m_jump = new JumpPanel(m_canvas, root);
+    m_zoom = new ZoomPanel(m_canvas, root);
+
+    auto *hl = new QHBoxLayout(m_header);
+    hl->setContentsMargins(6, 0, 6, 0);
+    hl->setSpacing(2);
+    buildHeader(hl);
+    buildDock();
+    buildPill();
     m_wheel = new QuickWheel(m_tools, m_stage);
     m_wheel->setVisible(QSettings().value("wheel/visible", true).toBool());
     m_selBar = new SelectionBar(m_canvas, m_stage, root);
+    // Ausgang aus „Nur Papier“
+    m_leave = new IconButton("focusexit", tr("Leisten wieder zeigen"), m_stage);
+    m_leave->setObjectName("btn-leave");
+    m_leave->setBacked(true);
+    connect(m_leave, &QAbstractButton::clicked, this, [this] { setFocusMode(false); });
+    m_leave->hide();
+    m_overview = new Overview(m_canvas, root);
+    m_toast = new Toast(root);
+    m_keys = new Keyboard(root);
     m_stage->installEventFilter(this);
+    root->installEventFilter(this);
     m_side->setVisible(QSettings().value("sidebar", true).toBool());
-    m_sideBtn->setChecked(QSettings().value("sidebar", true).toBool());
-
-    m_toast = new QLabel(root);
-    m_toast->setObjectName("toast");
-    m_toast->setAlignment(Qt::AlignCenter);
-    m_toast->setWordWrap(true);
-    m_toast->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_toast->hide();
-    m_toastTimer.setSingleShot(true);
-    connect(&m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
 
     // --- Verbindungen
     connect(m_tools, &ToolState::toolChanged, this, &MainWindow::refreshTools);
-    connect(m_tools, &ToolState::stateChanged, this, [this] {
-        if (m_penButtons.size() != m_tools->pens().size())
-            rebuildPens();
-        refreshTools();
-    });
+    connect(m_tools, &ToolState::stateChanged, this, &MainWindow::refreshTools);
     connect(m_canvas, &Canvas::viewChanged, this, &MainWindow::refreshPageInfo);
     connect(m_canvas, &Canvas::currentPageChanged, this, &MainWindow::refreshPageInfo);
     connect(m_canvas, &Canvas::addPageRequested, this, [this] { quickAddPage(true); });
@@ -129,26 +113,36 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
         m_penPanel->edit(i);
         m_penPanel->popupAt(centralWidget()->mapFromGlobal(g));
     });
-    connect(m_side, &Sidebar::addPage, this, [this](QWidget *a) {
-        if (current())
-            m_pagePanel->setCurrentSize(current()->page(m_canvas->currentPage()).size);
-        m_pagePanel->popup(a);
-    });
+    connect(m_side, &Sidebar::addPage, this, &MainWindow::showPagePanel);
     connect(m_side, &Sidebar::pageMenu, this, &MainWindow::pageMenu);
+    connect(m_side, &Sidebar::removePages, this, &MainWindow::removePages);
+    connect(m_side, &Sidebar::overview, this, &MainWindow::showOverview);
+    connect(m_overview, &Overview::addPage, this, &MainWindow::showPagePanel);
+    connect(m_overview, &Overview::pageMenu, this, &MainWindow::pageMenu);
+    connect(m_overview, &Overview::removePages, this, &MainWindow::removePages);
+    connect(m_jump, &JumpPanel::overview, this, &MainWindow::showOverview);
     connect(m_pagePanel, &PagePanel::add, this, [this](const PageState &p, int n, int where) {
-        if (m_stack->currentIndex() == 0)
-            newNote(&p, n);
-        else
+        if (inDocument())
             addPages(p, n, where);
+        else
+            newNote(&p, n);
     });
     connect(m_extendPanel, &ExtendPanel::apply, this, &MainWindow::extend);
     connect(m_extendPanel, &ExtendPanel::removeAll, this, &MainWindow::removeExtension);
     connect(m_tablePanel, &TablePanel::chosen, this, &MainWindow::insertTable);
-    connect(m_start, &StartPage::newNote, this, [this] { newNote(); });
-    connect(m_start, &StartPage::newNoteWithTemplate, this, [this](QWidget *a) { m_pagePanel->popup(a); });
+    connect(m_start, &StartPage::newNote, this, [this](int paper) {
+        m_tools->newPage.tpl.kind = Template::Kind(paper);
+        m_tools->newPage.tpl.spacing = 0;
+        m_tools->changed();
+        newNote();
+    });
+    connect(m_start, &StartPage::newNoteWithTemplate, this, [this](QWidget *a) {
+        m_pagePanel->prepare(true);
+        m_pagePanel->popup(a);
+    });
     connect(m_start, &StartPage::openPdf, this, &MainWindow::openDialog);
     connect(m_start, &StartPage::openFile, this, &MainWindow::openPath);
-    connect(m_start, &StartPage::openSettings, this, &MainWindow::openSettings);
+    connect(m_start, &StartPage::openSettings, this, [this](bool cloud) { openSettings(cloud ? Settings::Storage : Settings::Writing); });
     connect(m_start, &StartPage::message, this, [this](const QString &t) { toast(t); });
     connect(m_sync, &SyncService::stateChanged, this, &MainWindow::refreshSaveState);
     connect(m_sync, &SyncService::filesChanged, this, [this] {
@@ -159,9 +153,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     connect(m_sync, &SyncService::conflicts, this, [this](const QStringList &f) {
         toast(tr("Auf zwei Geräten geändert. Beide Fassungen sind da: %1").arg(f.join(", ")), 9000);
     });
-    qApp->installEventFilter(this);
+    connect(m_keys, &Keyboard::heightChanged, this, [this] {
+        placeAll();
+        if (Sheet::active())
+            Sheet::active()->place();
+    });
+    qApp->installEventFilter(this); // nach dem Wischfilter, damit der Handballenschutz zuerst drankommt
     buildShortcuts();
-    rebuildPens();
     refreshTools();
     refreshSaveState();
     showStart();
@@ -178,186 +176,134 @@ MainWindow::~MainWindow()
 
 // ================================================================ Aufbau
 
-QToolButton *MainWindow::button(const QString &icon, const QString &tip, const std::function<void()> &f, bool checkable)
+void MainWindow::buildHeader(QHBoxLayout *l)
 {
-    auto *b = new QToolButton;
-    b->setIcon(theme::icon(icon));
-    b->setIconSize({24, 24});
-    b->setFixedSize(40, 40);
-    b->setToolTip(tip);
-    b->setCheckable(checkable);
-    b->setFocusPolicy(Qt::NoFocus);
-    b->setObjectName("btn-" + icon);
-    if (f)
-        connect(b, &QToolButton::clicked, this, f);
-    return b;
-}
-
-void MainWindow::buildTop(QHBoxLayout *l)
-{
-    m_home = button("home", tr("Startseite"), [this] { showStart(); }, true);
-    m_home->setFixedSize(38, 36);
-    l->addWidget(m_home);
-    m_tabs = new QTabBar;
-    m_tabs->setDrawBase(false);
-    m_tabs->setExpanding(false);
-    m_tabs->setTabsClosable(true);
-    m_tabs->setMovable(false);
-    m_tabs->setElideMode(Qt::ElideMiddle);
-    m_tabs->setFocusPolicy(Qt::NoFocus);
-    l->addWidget(m_tabs, 1);
-    connect(m_tabs, &QTabBar::tabBarClicked, this, [this](int i) { if (i >= 0) switchTo(i); });
-    connect(m_tabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(m_tabs, &QTabBar::tabBarDoubleClicked, this, [this](int i) { if (i >= 0) renameDialog(); });
-    m_save = new QLabel;
-    m_save->setObjectName("dim");
-    m_save->setContentsMargins(6, 0, 6, 0);
-    l->addWidget(m_save);
-    m_cloud = button("cloud", tr("pCloud"), [this] {
-        if (m_sync->state() == SyncService::Off)
-            openSettings();
-        else {
-            m_sync->syncNow();
-            toast(m_sync->message());
-        }
+    const auto add = [&](const QString &icon, const QString &name, const std::function<void()> &f) {
+        auto *b = new IconButton(icon, name);
+        connect(b, &QAbstractButton::clicked, this, f);
+        l->addWidget(b);
+        return b;
+    };
+    m_home = add("home", tr("Startseite"), [this] { showStart(); });
+    m_sideBtn = add("sidebar", tr("Seitenleiste"), [this] {
+        const bool on = !m_side->isVisible();
+        m_side->setVisible(on);
+        m_sideBtn->setOn(on);
+        QSettings().setValue("sidebar", on);
     });
-    m_cloud->setFixedSize(38, 36);
-    l->addWidget(m_cloud);
-    m_searchBtn = button("search", tr("Suchen (Strg+F)"), [this] { trigger("search"); });
-    m_searchBtn->setFixedSize(38, 36);
-    l->addWidget(m_searchBtn);
-    auto *full = button("fullscreen", tr("Vollbild (F11)"), [this] { toggleFullscreen(); });
-    full->setFixedSize(38, 36);
-    l->addWidget(full);
-    m_menuBtn = button("menu", tr("Menü"), [this] { mainMenu(); });
-    m_menuBtn->setFixedSize(38, 36);
-    l->addWidget(m_menuBtn);
+    m_sideBtn->setOn(QSettings().value("sidebar", true).toBool());
+    m_tabs = new TabStrip;
+    l->addWidget(m_tabs, 1);
+    connect(m_tabs, &TabStrip::activated, this, &MainWindow::switchTo);
+    connect(m_tabs, &TabStrip::closeRequested, this, &MainWindow::closeTab);
+    connect(m_tabs, &TabStrip::menuRequested, this, &MainWindow::tabMenu);
+    auto *plus = add("plus", tr("Neu oder öffnen"), {});
+    connect(plus, &QAbstractButton::clicked, this, [this, plus] { newMenu(plus); });
+    m_status = add("check", tr("Gespeichert"), [this] { statusMenu(); });
+    m_status->setObjectName("btn-status");
+    m_searchBtn = add("search", tr("Suchen"), [this] { trigger("search"); });
+    m_focusBtn = add("focus", tr("Nur Papier"), [this] { setFocusMode(true); });
+    m_menuBtn = add("more", tr("Menü"), [this] { mainMenu(); });
+    m_menuBtn->setObjectName("btn-menu");
 }
 
-QToolButton *MainWindow::toolButton(const QString &icon, const QString &tip, Tool t, PopupPanel *panel)
+IconButton *MainWindow::toolButton(const QString &icon, const QString &name, Tool t, PopupPanel *panel)
 {
-    QToolButton *b = button(icon, tip, {}, true);
+    auto *b = new IconButton(icon, name);
     m_toolButtons.insert(int(t), b);
-    // Erstes Antippen wählt das Werkzeug, erneutes öffnet seine Einstellungen
-    connect(b, &QToolButton::clicked, this, [=, this] {
+    // Erstes Antippen wählt das Werkzeug, erneutes oder langes öffnet seine Einstellungen
+    connect(b, &QAbstractButton::clicked, this, [=, this] {
         if (m_tools->tool() == t && panel)
             panel->popup(b);
         else
             m_tools->setTool(t);
         refreshTools();
     });
-    if (panel) {
-        b->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(b, &QWidget::customContextMenuRequested, this, [=] { panel->popup(b); });
-    }
+    if (panel)
+        connect(b, &TouchButton::held, this, [=, this] {
+            m_tools->setTool(t);
+            panel->popup(b);
+        });
     return b;
 }
 
-void MainWindow::buildTools(QHBoxLayout *l)
+void MainWindow::buildDock()
 {
     QWidget *root = centralWidget();
-    m_sideBtn = button("sidebar", tr("Seitenleiste"), [this] {
-        m_side->setVisible(m_sideBtn->isChecked());
-        QSettings().setValue("sidebar", m_sideBtn->isChecked());
-    }, true);
-    l->addWidget(m_sideBtn);
-    m_undo = button("undo", tr("Rückgängig (Strg+Z)"), [this] { trigger("undo"); });
-    m_redo = button("redo", tr("Wiederholen (Strg+Y)"), [this] { trigger("redo"); });
-    l->addWidget(m_undo);
-    l->addWidget(m_redo);
-    l->addWidget(separator());
-    l->addWidget(toolButton("hand", tr("Ansicht verschieben (H)"), Tool::Hand, nullptr));
-    l->addWidget(toolButton("select", tr("Auswählen und verschieben (L)"), Tool::Select, new SelectPanel(m_tools, root)));
-    l->addWidget(toolButton("eraser", tr("Radierer (E)"), Tool::Eraser, new EraserPanel(m_tools, root)));
-    l->addWidget(separator());
-
-    // Stifte: wischbar, falls der Platz knapp wird
-    auto *area = new QScrollArea;
-    area->setWidgetResizable(true);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setFixedHeight(48);
-    area->setMinimumWidth(130);
-    auto *pens = new QWidget;
-    pens->setObjectName("bar");
-    m_penRow = new QHBoxLayout(pens);
-    m_penRow->setContentsMargins(0, 0, 0, 0);
-    m_penRow->setSpacing(0);
-    area->setWidget(pens);
-    QScroller::grabGesture(area->viewport(), QScroller::TouchGesture);
-    l->addWidget(area, 1);
-
-    l->addWidget(separator());
-    l->addWidget(toolButton("shapes", tr("Formen (F)"), Tool::Shape, new ShapePanel(m_tools, root)));
-    l->addWidget(toolButton("text", tr("Text (T)"), Tool::Text, new TextPanel(m_tools, root)));
-    l->addWidget(toolButton("mark", tr("PDF-Text markieren (M)"), Tool::TextMark, new MarkPanel(m_tools, root)));
-    l->addWidget(toolButton("snip", tr("PDF-Ausschnitt kopieren (A)"), Tool::Snip, nullptr));
-    auto *tab = button("table", tr("Tabelle einfügen"), {});
-    connect(tab, &QToolButton::clicked, this, [=, this] { m_tablePanel->popup(tab); });
-    l->addWidget(tab);
-    auto *img = button("image", tr("Bild oder PDF einfügen"), {});
-    connect(img, &QToolButton::clicked, this, [=, this] {
-        auto *m = new QMenu(this);
-        m->setAttribute(Qt::WA_DeleteOnClose);
-        m->addAction(theme::icon("image"), tr("Bild …"), this, &MainWindow::insertImageDialog);
-        m->addAction(theme::icon("pdf"), tr("PDF-Seite als Objekt …"), this, &MainWindow::insertPdfObjectDialog);
-        m->addAction(theme::icon("addpage"), tr("PDF-Seiten hinter dieser Seite …"), this, [this] {
-            insertPdfPages(askOpenPdf(tr("PDF-Seiten einfügen")), m_canvas->currentPage() + 1);
-        });
-        m->popup(img->mapToGlobal(QPoint(0, img->height() + 4)));
+    m_dock = new Dock(m_tools, m_stage);
+    m_undo = m_dock->add(new IconButton("undo", tr("Zurück")));
+    m_redo = m_dock->add(new IconButton("redo", tr("Vor")));
+    connect(m_undo, &QAbstractButton::clicked, this, [this] { trigger("undo"); });
+    connect(m_redo, &QAbstractButton::clicked, this, [this] { trigger("redo"); });
+    m_dock->addLine();
+    m_dock->add(toolButton("hand", tr("Schieben"), Tool::Hand, nullptr));
+    m_dock->add(toolButton("select", tr("Auswahl"), Tool::Select, new SelectPanel(m_tools, root)));
+    m_dock->add(toolButton("eraser", tr("Radierer"), Tool::Eraser, new EraserPanel(m_tools, root)));
+    m_dock->addLine();
+    m_dock->addTray();
+    m_dock->addLine();
+    m_dock->add(toolButton("shapes", tr("Formen"), Tool::Shape, new ShapePanel(m_tools, root)));
+    m_dock->add(toolButton("text", tr("Text"), Tool::Text, new TextPanel(m_tools, root)));
+    m_dock->add(toolButton("mark", tr("Marker"), Tool::TextMark, new MarkPanel(m_tools, root)));
+    m_dock->addLine();
+    m_insert = m_dock->add(new IconButton("addpage", tr("Einfügen")));
+    m_insert->setObjectName("btn-insert");
+    m_insert->setAccent(true);
+    connect(m_insert, &QAbstractButton::clicked, this, &MainWindow::insertMenu);
+    connect(m_dock->tray(), &PenTray::edit, this, [this](int i) {
+        m_penPanel->edit(i);
+        m_penPanel->popup(m_dock->tray(), m_dock->tray()->penRect(i));
     });
-    l->addWidget(img);
-    l->addWidget(separator());
-    m_extendBtn = button("sidenote", tr("Platz für Notizen neben der Seite"), [this] { trigger("extend"); });
-    l->addWidget(m_extendBtn);
-    m_addPage = button("addpage", tr("Seite hinzufügen"), [this] {
-        if (current())
-            m_pagePanel->setCurrentSize(current()->page(m_canvas->currentPage()).size);
-        m_pagePanel->popup(m_addPage);
+    connect(m_dock, &Dock::moved, this, &MainWindow::placeAll);
+    connect(m_dock, &Dock::menuRequested, this, [this](QWidget *grip) {
+        QVector<MenuItem> l;
+        const QPair<const char *, QString> e[] = {{"docktop", tr("Oben")}, {"dockbottom", tr("Unten")}, {"dockleft", tr("Links")}, {"dockright", tr("Rechts")}};
+        for (int i = 0; i < 4; ++i) {
+            MenuItem m{e[i].first, e[i].second, [this, i] { m_dock->setEdge(Dock::Edge(i)); }};
+            m.checked = m_dock->edge() == i;
+            l << m;
+        }
+        MenuItem c{"text", tr("Beschriftung"), [this] { m_dock->setCaptions(!Dock::captions()); }};
+        c.checked = Dock::captions();
+        l << MenuItem{} << c;
+        Menu::open(grip, l, tr("Werkzeugleiste"));
     });
-    l->addWidget(m_addPage);
 }
 
-void MainWindow::buildBottom(QHBoxLayout *l)
+void MainWindow::buildPill()
 {
-    const auto small = [&](const QString &ic, const QString &tip, const std::function<void()> &f) {
-        auto *b = button(ic, tip, f);
-        b->setFixedSize(36, 34);
-        b->setIconSize({20, 20});
+    m_pill = new Surface(m_stage, 25, 2);
+    m_pill->setObjectName("pill");
+    m_pill->setProperty("popupSide", 1);
+    auto *l = new QHBoxLayout(m_pill);
+    l->setContentsMargins(4, 3, 4, 3);
+    l->setSpacing(0);
+    const auto icon = [&](const QString &ic, const QString &name, const std::function<void()> &f) {
+        auto *b = new IconButton(ic, name);
+        b->setSize(44, 22);
+        connect(b, &QAbstractButton::clicked, this, f);
+        l->addWidget(b);
+    };
+    const auto text = [&](const std::function<void()> &f, const char *name) {
+        auto *b = new TextButton("0", TextButton::Plain);
+        b->setHeightPx(44);
+        b->setObjectName(name);
+        b->setBare();
+        connect(b, &QAbstractButton::clicked, this, f);
         l->addWidget(b);
         return b;
     };
-    small("left", tr("Vorherige Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() - 1); });
-    m_pageLabel = new QLabel;
-    m_pageLabel->setMinimumWidth(74);
-    m_pageLabel->setAlignment(Qt::AlignCenter);
-    l->addWidget(m_pageLabel);
-    small("right", tr("Nächste Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() + 1); });
-    m_slider = new QSlider(Qt::Horizontal);
-    m_slider->setToolTip(tr("Durch die Seiten blättern"));
-    m_slider->setFocusPolicy(Qt::NoFocus);
-    l->addWidget(m_slider, 1);
-    connect(m_slider, &QSlider::valueChanged, this, [this](int p) { m_canvas->goToPage(p); });
-    l->addSpacing(10);
-    small("columns", tr("Zwei Seiten nebeneinander"), [this] { m_canvas->setTwoColumns(!m_canvas->twoColumns()); });
-    small("minus", tr("Kleiner"), [this] { m_canvas->zoomBy(1 / 1.2); });
-    m_zoom = new QToolButton;
-    m_zoom->setFixedSize(58, 34);
-    m_zoom->setToolTip(tr("Zoom"));
-    m_zoom->setFocusPolicy(Qt::NoFocus);
-    connect(m_zoom, &QToolButton::clicked, this, [this] {
-        auto *m = new QMenu(this);
-        m->setAttribute(Qt::WA_DeleteOnClose);
-        m->addAction(tr("Seitenbreite"), this, [this] { m_canvas->fitWidth(); });
-        m->addAction(tr("Ganze Seite"), this, [this] { m_canvas->fitPage(); });
-        for (int p : {50, 75, 100, 150, 200, 400})
-            m->addAction(QStringLiteral("%1 %").arg(p), this, [=, this] { m_canvas->setZoomPercent(p); });
-        m->popup(m_zoom->mapToGlobal(QPoint(0, -m->sizeHint().height() - 4)));
-    });
-    l->addWidget(m_zoom);
-    small("plus", tr("Größer"), [this] { m_canvas->zoomBy(1.2); });
-    small("fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); });
+    icon("grid", tr("Seitenübersicht"), [this] { showOverview(); });
+    icon("left", tr("Vorige Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() - 1); });
+    m_pageBtn = text([this] {
+        m_jump->prepare();
+        m_jump->popup(m_pageBtn);
+    }, "pill-page");
+    icon("right", tr("Nächste Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() + 1); });
+    m_zoomBtn = text([this] {
+        m_zoom->prepare();
+        m_zoom->popup(m_zoomBtn);
+    }, "pill-zoom");
 }
 
 void MainWindow::buildShortcuts()
@@ -393,7 +339,16 @@ void MainWindow::buildShortcuts()
     key(QKeySequence::SelectAll, [this] { m_canvas->selectAll(); }, true);
     key(QKeySequence(Qt::Key_Delete), [this] { m_canvas->deleteSelection(); }, true);
     key(QKeySequence(Qt::Key_Backspace), [this] { m_canvas->deleteSelection(); }, true);
-    key(QKeySequence(Qt::Key_Escape), [this] { m_canvas->clearSelection(); }, true);
+    key(QKeySequence(Qt::Key_Escape), [this] {
+        if (PopupPanel::current())
+            PopupPanel::closeCurrent();
+        else if (m_overview->isVisible())
+            m_overview->hide();
+        else if (m_canvas->hasSelection())
+            m_canvas->clearSelection();
+        else if (m_focus && !m_canvas->isEditing())
+            setFocusMode(false);
+    });
     key(QKeySequence::ZoomIn, [this] { m_canvas->zoomBy(1.2); });
     key(QKeySequence("Ctrl+="), [this] { m_canvas->zoomBy(1.2); });
     key(QKeySequence::ZoomOut, [this] { m_canvas->zoomBy(1 / 1.2); });
@@ -410,182 +365,139 @@ void MainWindow::buildShortcuts()
         key(QKeySequence(Qt::Key_1 + i), [this, i] { m_tools->selectPen(i); }, true);
 }
 
-// ================================================================ Anzeigen auffrischen
+// ================================================================ Anordnung
 
-static QIcon penIcon(const PenPreset &p)
+bool MainWindow::inDocument() const { return m_stack->currentIndex() == 1 && current(); }
+
+void MainWindow::placeAll()
 {
-    QPixmap pm(108, 108);
-    pm.fill(Qt::transparent);
-    QPainter q(&pm);
-    q.setRenderHint(QPainter::Antialiasing);
-    q.scale(3, 3);
-    QColor c = p.color;
-    c.setAlphaF(float(0.4 + 0.6 * p.opacity));
-    // Stiftkörper mit farbiger Spitze; die Form der Spitze zeigt die Art
-    const QColor body = theme::dark() ? QColor("#5A616D") : QColor("#C9D0DA");
-    q.setPen(Qt::NoPen);
-    q.setBrush(body);
-    if (p.kind == PenKind::Highlighter) {
-        q.drawRoundedRect(QRectF(10, 14, 16, 22), 3, 3);
-        q.setBrush(c);
-        q.drawPolygon(QPolygonF({{12, 13}, {24, 13}, {24, 7}, {12, 3}}));
-        q.drawRect(QRectF(10, 22, 16, 5));
+    if (!m_pill || !m_wheel || !m_keys)
+        return;
+    const QSize st = m_stage->size();
+    const int keys = Keyboard::height();
+    // Seitenfeld unten in der Mitte; liegt dort die Werkzeugleiste, wandert es nach oben
+    m_pill->adjustSize();
+    const bool up = m_dock->isVisibleTo(m_stage) && m_dock->edge() == Dock::Bottom;
+    m_pill->setProperty("popupSide", up ? 0 : 1);
+    m_pill->move((st.width() - m_pill->width()) / 2, up ? 10 : st.height() - m_pill->height() - 10);
+    m_leave->resize(m_leave->sizeHint());
+    m_leave->move(st.width() - m_leave->width() - 12, 12);
+    QMargins in;
+    if (!m_focus) {
+        in = m_dock->reserve();
+        const int ph = m_pill->height() + 20;
+        up ? in.setTop(std::max(in.top(), ph)) : in.setBottom(std::max(in.bottom(), ph));
     } else {
-        q.drawRoundedRect(QRectF(11.5, 15, 13, 21), 3, 3);
-        q.setBrush(c);
-        q.drawRect(QRectF(11.5, 23, 13, 5));
-        if (theme::dark() && c.lightness() < 110) // dunkle Spitzen auf dunklem Grund umranden
-            q.setPen(QPen(QColor("#AEB6C2"), 1));
-        if (p.kind == PenKind::Calligraphy)
-            q.drawPolygon(QPolygonF({{12, 14}, {24, 14}, {21, 4}, {15, 6}}));
-        else if (p.kind == PenKind::Brush) {
-            QPainterPath b(QPointF(12, 14));
-            b.cubicTo(11, 8, 17, 8, 18, 1.5);
-            b.cubicTo(20, 7, 25, 9, 24, 14);
-            q.drawPath(b);
-        } else if (p.kind == PenKind::Pencil)
-            q.drawPolygon(QPolygonF({{12, 14}, {24, 14}, {18, 2}}));
-        else if (p.kind == PenKind::Fountain) {
-            QPainterPath b(QPointF(12.5, 14));
-            b.cubicTo(12.5, 9, 16, 6, 18, 1.5);
-            b.cubicTo(20, 6, 23.5, 9, 23.5, 14);
-            q.drawPath(b);
-            q.setBrush(body);
-            q.drawEllipse(QPointF(18, 10.5), 1.4, 1.4);
-        } else
-            q.drawPolygon(QPolygonF({{12.5, 14}, {23.5, 14}, {19.4, 4}, {16.6, 4}}));
+        in = QMargins(0, 12, 0, 12);
     }
-    q.end();
-    pm.setDevicePixelRatio(3);
-    return QIcon(pm);
+    in.setBottom(std::max(in.bottom(), keys + (keys ? 10 : 0)));
+    m_canvas->setInsets(in);
+    m_wheel->setAvoid(m_focus ? QVector<QRect>{m_leave->geometry()} : QVector<QRect>{m_dock->geometry(), m_pill->geometry()});
+    m_toast->setBottom(std::max(keys, inDocument() && !m_focus && !up ? m_pill->height() + 10 : 0) + 18);
+    m_overview->setGeometry(centralWidget()->rect());
 }
 
-void MainWindow::rebuildPens()
+void MainWindow::setFocusMode(bool on)
 {
-    while (QLayoutItem *it = m_penRow->takeAt(0)) {
-        delete it->widget();
-        delete it;
+    if (m_focus == on || (on && !inDocument()))
+        return;
+    PopupPanel::closeCurrent();
+    m_focus = on;
+    if (on) {
+        m_wasFull = isFullScreen();
+        showFullScreen();
+    } else if (!m_wasFull && isFullScreen()) {
+        toggleFullscreen();
     }
-    m_penButtons.clear();
-    m_penRow->addStretch(1);
-    for (int i = 0; i < m_tools->pens().size(); ++i) {
-        auto *b = new QToolButton;
-        b->setCheckable(true);
-        b->setIconSize({36, 36});
-        b->setFixedSize(40, 44);
-        b->setFocusPolicy(Qt::NoFocus);
-        b->setContextMenuPolicy(Qt::CustomContextMenu);
-        const auto edit = [this, i, b] {
-            m_penPanel->edit(i);
-            m_penPanel->popup(b);
-        };
-        connect(b, &QToolButton::clicked, this, [=, this] {
-            if (m_tools->tool() == Tool::Pen && m_tools->penIndex() == i)
-                edit();
-            else
-                m_tools->selectPen(i);
-            refreshTools();
-        });
-        connect(b, &QWidget::customContextMenuRequested, this, edit);
-        m_penRow->addWidget(b);
-        m_penButtons << b;
-    }
-    auto *add = button("plus", tr("Weiteren Stift anlegen"), [this] {
-        m_tools->addPen(m_tools->pen());
-        m_penPanel->edit(m_tools->penIndex());
-        m_penPanel->popup(m_penButtons.last());
-    });
-    add->setIconSize({18, 18});
-    add->setFixedSize(30, 40);
-    m_penRow->addWidget(add);
-    m_penRow->addStretch(1);
+    m_header->setVisible(!on);
+    m_side->setVisible(!on && m_sideBtn->on());
+    m_dock->setVisible(!on);
+    m_pill->setVisible(!on);
+    m_leave->setVisible(on);
+    m_leave->raise();
+    centralWidget()->layout()->activate();
+    placeAll();
+    if (on)
+        toast(tr("Nur Papier. Der Knopf oben rechts holt die Leisten zurück."), 2600);
 }
+
+void MainWindow::toggleFullscreen()
+{
+    if (!isFullScreen())
+        showFullScreen();
+    else if (QSettings().value("window/max", true).toBool())
+        showMaximized();
+    else
+        showNormal();
+}
+
+void MainWindow::showOverview()
+{
+    if (!inDocument())
+        return;
+    m_canvas->finishEditing();
+    m_overview->setGeometry(centralWidget()->rect());
+    m_overview->open();
+    m_toast->raise();
+}
+
+// ================================================================ Anzeigen auffrischen
 
 void MainWindow::refreshTools()
 {
     const Tool t = m_tools->tool();
     for (auto it = m_toolButtons.cbegin(); it != m_toolButtons.cend(); ++it)
-        it.value()->setChecked(int(t) == it.key());
-    for (int i = 0; i < m_penButtons.size(); ++i) {
-        const PenPreset &p = m_tools->pens()[i];
-        m_penButtons[i]->setIcon(penIcon(p));
-        m_penButtons[i]->setToolTip(tr("%1, %2 pt\nNochmal antippen zum Einstellen").arg(penKindName(p.kind), QLocale().toString(p.width, 'f', 1)));
-        m_penButtons[i]->setChecked(t == Tool::Pen && i == m_tools->penIndex());
-    }
-    if (t == Tool::Pen && m_tools->penIndex() < m_penButtons.size())
-        if (auto *a = qobject_cast<QScrollArea *>(m_penRow->parentWidget()->parentWidget()->parentWidget()))
-            a->ensureWidgetVisible(m_penButtons[m_tools->penIndex()], 20, 0);
+        it.value()->setOn(int(t) == it.key());
+    m_insert->setOn(t == Tool::Snip);
 }
 
 void MainWindow::refreshPageInfo()
 {
     Document *d = current();
     const int n = d ? d->pageCount() : 0, p = m_canvas->currentPage();
-    m_pageLabel->setText(n ? tr("%1 / %2").arg(p + 1).arg(n) : QString());
-    const QSignalBlocker b(m_slider);
-    m_slider->setRange(0, std::max(0, n - 1));
-    m_slider->setEnabled(n > 1);
-    m_slider->setValue(p);
-    m_zoom->setText(QStringLiteral("%1 %").arg(qRound(m_canvas->zoomPercent())));
+    const QString page = n ? tr("%1 / %2").arg(p + 1).arg(n) : QString(), zoom = QStringLiteral("%1 %").arg(qRound(m_canvas->zoomPercent()));
+    if (page != m_pageBtn->text() || zoom != m_zoomBtn->text()) {
+        const bool wider = page.size() != m_pageBtn->text().size() || zoom.size() != m_zoomBtn->text().size();
+        m_pageBtn->setText(page);
+        m_zoomBtn->setText(zoom);
+        if (wider)
+            QTimer::singleShot(0, this, &MainWindow::placeAll);
+    }
 }
 
 void MainWindow::refreshSaveState()
 {
-    Document *d = m_stack->currentIndex() == 1 ? current() : nullptr;
-    QString s;
-    if (d) {
-        switch (d->saveState()) {
-        case Document::Saving:
-        case Document::Dirty: s = tr("Speichert …"); break;
-        case Document::Failed: s = tr("Nicht gespeichert!"); break;
-        default: s = tr("Gespeichert");
-        }
-        m_save->setToolTip(d->saveState() == Document::Failed ? d->saveError() + tr("\nEine Sicherung liegt in %1").arg(paths::recovery()) : d->path());
-        m_save->setStyleSheet(d->saveState() == Document::Failed ? "color:#D0222B;font-weight:600" : "");
-    }
-    m_save->setText(s);
+    Document *d = inDocument() ? current() : nullptr;
+    const bool failed = d && d->saveState() == Document::Failed, busy = d && (d->saveState() == Document::Saving || d->saveState() == Document::Dirty);
+    const SyncService::State s = m_sync->state();
+    // Ein Knopf für beides: erst zählt das Speichern, dann der Abgleich
+    m_status->setIconName(failed ? "warn" : busy ? "save" : s == SyncService::Error ? "cloudbad" : s == SyncService::Running ? "sync" : s == SyncService::Idle ? "cloudok" : "check");
+    m_status->setName(failed ? tr("Nicht gespeichert!") : busy ? tr("Speichert …") : s == SyncService::Off ? tr("Gespeichert") : m_sync->message());
+    m_status->setAlert(failed || s == SyncService::Error);
+    m_status->setVisible(d || s != SyncService::Off);
     const bool can = d && d->canUndo(), re = d && d->canRedo();
     m_undo->setEnabled(can);
     m_redo->setEnabled(re);
     m_wheel->setUndoState(can, re);
-    m_cloud->setIcon(theme::icon(m_sync->state() == SyncService::Error ? "cloudbad" : m_sync->state() == SyncService::Idle ? "cloudok" : "cloud"));
-    m_cloud->setToolTip(m_sync->message());
 }
 
 void MainWindow::refreshTabs()
 {
-    while (m_tabs->count() > int(m_docs.size()))
-        m_tabs->removeTab(m_tabs->count() - 1);
-    while (m_tabs->count() < int(m_docs.size()))
-        m_tabs->addTab(QString());
-    for (int i = 0; i < int(m_docs.size()); ++i) {
-        m_tabs->setTabText(i, m_docs[i].doc->title().replace('&', "&&"));
-        m_tabs->setTabToolTip(i, m_docs[i].doc->path());
-        auto *x = new QToolButton;
-        x->setIcon(theme::icon("close"));
-        x->setIconSize({14, 14});
-        x->setFixedSize(24, 24);
-        connect(x, &QToolButton::clicked, this, [this, d = m_docs[i].doc.get()] {
-            for (int k = 0; k < int(m_docs.size()); ++k)
-                if (m_docs[k].doc.get() == d)
-                    return closeTab(k);
-        });
-        m_tabs->setTabButton(i, QTabBar::RightSide, x);
-    }
-    if (m_cur >= 0)
-        m_tabs->setCurrentIndex(m_cur);
+    QStringList l;
+    for (const Tab &t : m_docs)
+        l << t.doc->title();
+    m_tabs->setTabs(l, inDocument() ? m_cur : -1);
 }
 
-void MainWindow::toast(const QString &t, int ms)
+void MainWindow::toast(const QString &t, int ms) { m_toast->say(t, ms); }
+
+void MainWindow::toastUndo(const QString &t)
 {
-    m_toast->setText(t);
-    m_toast->setMaximumWidth(std::max(300, centralWidget()->width() - 120));
-    m_toast->setMinimumWidth(std::min(m_toast->maximumWidth(), QFontMetrics(m_toast->font()).horizontalAdvance(t) + 48));
-    m_toast->adjustSize();
-    m_toast->move((centralWidget()->width() - m_toast->width()) / 2, centralWidget()->height() - m_toast->height() - 62);
-    m_toast->show();
-    m_toast->raise();
-    m_toastTimer.start(ms);
+    QPointer<Document> d = current();
+    m_toast->say(t, 6000, tr("Rückgängig"), [this, d] {
+        if (d && d == current())
+            d->undo();
+    });
 }
 
 // ================================================================ Dokumente
@@ -597,14 +509,17 @@ void MainWindow::showStart()
     m_canvas->finishEditing();
     if (Document *d = current(); d && d->hasUnsavedChanges())
         d->saveNow();
+    setFocusMode(false);
+    m_overview->hide();
     m_start->refresh();
     m_stack->setCurrentIndex(0);
-    m_toolbar->hide();
-    m_bottom->hide();
-    m_searchBtn->hide();
-    m_home->setChecked(true);
+    for (QWidget *w : {m_sideBtn, m_searchBtn, m_focusBtn})
+        w->hide();
+    m_home->setOn(true);
     PopupPanel::closeCurrent();
+    refreshTabs();
     refreshSaveState();
+    placeAll();
 }
 
 void MainWindow::switchTo(int i)
@@ -612,6 +527,7 @@ void MainWindow::switchTo(int i)
     if (i < 0 || i >= int(m_docs.size()))
         return;
     PopupPanel::closeCurrent();
+    m_overview->hide();
     const bool same = i == m_cur && m_canvas->document() == m_docs[i].doc.get();
     if (!same) {
         if (current() && m_canvas->document() == current()) {
@@ -621,11 +537,10 @@ void MainWindow::switchTo(int i)
         m_cur = i;
     }
     m_stack->setCurrentIndex(1);
-    m_toolbar->show();
-    m_bottom->show();
-    m_searchBtn->show();
-    m_home->setChecked(false);
-    m_tabs->setCurrentIndex(i);
+    for (QWidget *w : {m_sideBtn, m_searchBtn, m_focusBtn})
+        w->show();
+    m_home->setOn(false);
+    refreshTabs();
     if (!same) {
         m_canvas->setDocument(m_docs[i].doc.get());
         m_side->setDocument(m_docs[i].doc.get());
@@ -636,6 +551,7 @@ void MainWindow::switchTo(int i)
     m_canvas->setFocus();
     refreshPageInfo();
     refreshSaveState();
+    placeAll();
 }
 
 void MainWindow::addTab(std::unique_ptr<Document> doc)
@@ -652,9 +568,9 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
             m_sync->syncSoon();
     });
     m_docs.push_back({std::move(doc), {}, 0});
-    // Startansicht immer auf Seitenbreite
-    refreshTabs();
     switchTo(int(m_docs.size()) - 1);
+    // Startansicht immer auf Seitenbreite
+    centralWidget()->layout()->activate();
     m_canvas->fitWidth();
     m_canvas->goToPage(0);
     emit opened(d);
@@ -727,10 +643,9 @@ void MainWindow::openFinished(const QString &path, const std::shared_ptr<PdfSour
 {
     m_toast->hide();
     if (status == PdfSource::NeedsPassword) {
-        bool ok = false;
-        const QString pw = QInputDialog::getText(this, tr("Geschützte PDF"), tr("Passwort für %1:").arg(QFileInfo(path).fileName()), QLineEdit::Password, {}, &ok);
-        if (ok)
+        Sheet::ask(this, tr("Geschützte PDF"), tr("Passwort für %1").arg(QFileInfo(path).fileName()), {}, tr("Öffnen"), [=, this](const QString &pw) {
             loadAsync(path, pw, [=, this](std::shared_ptr<PdfSource> s, int st, const QString &e) { openFinished(path, s, st, e); });
+        }, true);
         return;
     }
     if (!src) {
@@ -750,19 +665,17 @@ void MainWindow::closeTab(int i)
         return;
     m_canvas->finishEditing();
     Document *d = m_docs[i].doc.get();
-    if (!d->saveNow()) {
-        const auto a = QMessageBox::warning(this, tr("Nicht gespeichert"),
-                                            tr("%1 konnte nicht gespeichert werden:\n%2\n\nEine Sicherung liegt in\n%3\n\nTrotzdem schließen?")
-                                                .arg(d->title(), d->saveError(), paths::recovery()),
-                                            QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (a != QMessageBox::Close)
-            return;
-    }
+    if (!d->saveNow() &&
+        !Sheet::confirm(this, tr("Nicht gespeichert"),
+                        tr("%1 konnte nicht gespeichert werden:\n%2\n\nEine Sicherung liegt in\n%3").arg(d->title(), d->saveError(), paths::recovery()),
+                        tr("Trotzdem schließen"), true))
+        return;
     const bool wasCurrent = i == m_cur;
     if (wasCurrent) {
         m_canvas->setDocument(nullptr);
         m_side->setDocument(nullptr);
     }
+    const bool atStart = m_stack->currentIndex() == 0;
     m_docs.erase(m_docs.begin() + i);
     if (wasCurrent)
         m_cur = -1;
@@ -770,7 +683,7 @@ void MainWindow::closeTab(int i)
         --m_cur;
     refreshTabs();
     if (wasCurrent) {
-        if (m_docs.empty() || m_stack->currentIndex() == 0)
+        if (m_docs.empty() || atStart)
             showStart();
         else
             switchTo(std::min(i, int(m_docs.size()) - 1));
@@ -787,10 +700,8 @@ bool MainWindow::closeAll()
         if (QFileInfo::exists(t.doc->path()))
             open << t.doc->path();
     }
-    if (!failed.isEmpty() &&
-        QMessageBox::warning(this, tr("Nicht gespeichert"),
-                             tr("Nicht gespeichert: %1\nSicherungen liegen in %2\n\nTrotzdem beenden?").arg(failed.join(", "), paths::recovery()),
-                             QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Close)
+    if (!failed.isEmpty() && !Sheet::confirm(this, tr("Nicht gespeichert"), tr("Nicht gespeichert: %1\n\nSicherungen liegen in\n%2").arg(failed.join(", "), paths::recovery()),
+                                             tr("Trotzdem beenden"), true))
         return false;
     QSettings().setValue("session", open);
     QSettings().setValue("session/current", m_stack->currentIndex() == 1 ? m_cur : -1);
@@ -807,6 +718,7 @@ void MainWindow::restoreSession()
 void MainWindow::closeEvent(QCloseEvent *e)
 {
     QSettings().setValue("geometry", saveGeometry());
+    QSettings().setValue("window/max", isMaximized() || isFullScreen());
     if (closeAll())
         e->accept();
     else
@@ -820,6 +732,13 @@ void MainWindow::trigger(const QString &a)
     Document *d = current();
     if (a == "fullscreen") return toggleFullscreen();
     if (!d || m_stack->currentIndex() == 0) return;
+    // Felder gehen an der Leiste auf; ist sie ausgeblendet, am Schnellkreis
+    const auto at = [this](PopupPanel *p) {
+        if (m_dock->isVisible())
+            p->popup(m_insert);
+        else
+            p->popupAt(m_wheel->isVisible() ? m_wheel->mapTo(centralWidget(), m_wheel->rect().center()) : centralWidget()->rect().center());
+    };
     if (a == "undo") { m_canvas->finishEditing(); d->undo(); }
     else if (a == "redo") d->redo();
     else if (a == "eraser") m_tools->setTool(m_tools->tool() == Tool::Eraser ? Tool::Pen : Tool::Eraser);
@@ -828,36 +747,52 @@ void MainWindow::trigger(const QString &a)
     else if (a == "text") m_tools->setTool(Tool::Text);
     else if (a == "shape") m_tools->setTool(Tool::Shape);
     else if (a == "mark") m_tools->setTool(Tool::TextMark);
-    else if (a == "snip") m_tools->setTool(Tool::Snip);
+    else if (a == "snip") {
+        m_tools->setTool(Tool::Snip);
+        toast(tr("Rahmen um den Ausschnitt ziehen"));
+    }
     else if (a == "addpage") quickAddPage(false);
-    else if (a == "extend") m_extendPanel->popup(m_extendBtn);
-    else if (a == "table") m_tablePanel->popup(m_extendBtn);
+    else if (a == "extend") at(m_extendPanel);
+    else if (a == "table") at(m_tablePanel);
     else if (a == "image") insertImageDialog();
     else if (a == "paste") m_canvas->paste();
     else if (a == "fit") m_canvas->fitWidth();
+    else if (a == "focus") setFocusMode(!m_focus);
+    else if (a == "overview") showOverview();
     else if (a == "search") {
-        m_sideBtn->setChecked(true);
+        setFocusMode(false);
+        m_sideBtn->setOn(true);
         m_side->show();
         m_side->showSearch();
     }
 }
 
-QString MainWindow::askOpenPdf(const QString &title)
+void MainWindow::openDialog()
 {
-    QSettings s;
-    const QString cloud = findPCloudDrive();
-    const QString f = QFileDialog::getOpenFileName(this, title, s.value("lastDir", cloud.isEmpty() ? QDir::homePath() : cloud).toString(), tr("PDF (*.pdf *.PDF)"));
-    if (!f.isEmpty())
-        s.setValue("lastDir", QFileInfo(f).path());
-    return f;
+    FilePicker::choose(this, FilePicker::Pdf, tr("PDF öffnen"), {}, [this](const QString &f) { openPath(f); });
 }
-
-void MainWindow::openDialog() { openPath(askOpenPdf(tr("PDF öffnen"))); }
 
 QVector<int> MainWindow::targetPages() const
 {
-    const QVector<int> s = m_side->selectedPages();
+    const QVector<int> s = m_overview->isVisible() ? m_overview->grid()->selected() : m_side->isVisible() ? m_side->selectedPages() : QVector<int>{};
     return s.isEmpty() ? QVector<int>{m_canvas->currentPage()} : s;
+}
+
+void MainWindow::showPagePanel(QWidget *a)
+{
+    m_pagePanel->prepare(false, current() ? current()->page(m_canvas->currentPage()).size : QSizeF());
+    m_pagePanel->popup(a);
+}
+
+void MainWindow::removePages(const QVector<int> &p)
+{
+    Document *d = current();
+    if (!d || p.isEmpty())
+        return;
+    if (p.size() >= d->pageCount())
+        return toast(tr("Eine Seite muss bleiben."));
+    d->removePages(p);
+    toastUndo(p.size() == 1 ? tr("Seite gelöscht") : tr("%1 Seiten gelöscht").arg(p.size()));
 }
 
 void MainWindow::addPages(const PageState &tpl, int count, int where)
@@ -945,22 +880,23 @@ void MainWindow::removeExtension(int scope)
     d->setExtension(pages, {});
     m_canvas->fitWidth();
     if (notes)
-        toast(tr("Notizen auf dem entfernten Platz sind jetzt verdeckt. Mit „Rückgängig“ ist alles wieder da."), 7000);
+        toastUndo(tr("Notizen auf dem entfernten Platz sind jetzt verdeckt."));
 }
 
 void MainWindow::insertImageDialog()
 {
     if (!current())
         return;
-    QSettings s;
-    const QString f = QFileDialog::getOpenFileName(this, tr("Bild einfügen"), s.value("lastImageDir", QDir::homePath()).toString(),
-                                                   tr("Bilder (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg)"));
-    if (f.isEmpty())
-        return;
-    s.setValue("lastImageDir", QFileInfo(f).path());
-    QFile file(f);
-    if (!file.open(QIODevice::ReadOnly) || !m_canvas->insertImage(file.readAll()))
-        toast(tr("Das Bild lässt sich nicht öffnen."));
+    FilePicker::choose(this, FilePicker::Image, tr("Bild einfügen"), {}, [this](const QString &f) {
+        QFile file(f);
+        if (!file.open(QIODevice::ReadOnly) || !m_canvas->insertImage(file.readAll()))
+            toast(tr("Das Bild lässt sich nicht öffnen."));
+    });
+}
+
+void MainWindow::choosePdfPages(int at)
+{
+    FilePicker::choose(this, FilePicker::Pdf, tr("PDF-Seiten einfügen"), {}, [=, this](const QString &f) { insertPdfPages(f, at); });
 }
 
 void MainWindow::insertPdfPages(const QString &file, int at)
@@ -979,28 +915,54 @@ void MainWindow::insertPdfPages(const QString &file, int at)
 
 void MainWindow::insertPdfObjectDialog()
 {
-    const QString f = askOpenPdf(tr("PDF als Objekt einfügen"));
-    if (f.isEmpty() || !current())
+    if (!current())
         return;
-    loadAsync(f, {}, [this](std::shared_ptr<PdfSource> s, int, const QString &err) {
-        if (!s || !current())
-            return toast(tr("Einfügen nicht möglich. %1").arg(err));
-        int page = 1;
-        if (s->pageCount() > 1) {
-            bool ok = false;
-            page = QInputDialog::getInt(this, tr("PDF einfügen"), tr("Welche Seite (1 bis %1)?").arg(s->pageCount()), 1, 1, s->pageCount(), 1, &ok);
-            if (!ok)
-                return;
-        }
-        // Enthält die Seite Notizen, werden sie für das Objekt fest eingerechnet
-        if (!s->info(page - 1).items.isEmpty() || s->info(page - 1).ext.any()) {
-            WriteOptions o;
-            o.flattenAll = true;
-            if (const auto flat = PdfSource::open(writePdf(PdfSource::stateFor(s), o)))
-                s = flat;
-        }
-        m_canvas->insertPdfObject(s, page - 1);
+    FilePicker::choose(this, FilePicker::Pdf, tr("PDF-Seite als Objekt einfügen"), {}, [this](const QString &f) {
+        loadAsync(f, {}, [this](std::shared_ptr<PdfSource> s, int, const QString &err) {
+            if (!s || !current())
+                return toast(tr("Einfügen nicht möglich. %1").arg(err));
+            if (s->pageCount() == 1)
+                return insertPdfObject(s, 0);
+            // Welche Seite? Vorschau mit Regler
+            auto *q = new Sheet(this, tr("Welche Seite?"), 460);
+            auto *pic = new QLabel;
+            pic->setFixedHeight(360);
+            pic->setAlignment(Qt::AlignCenter);
+            q->body()->addWidget(pic);
+            auto *n = new Stepper(tr("Seite"), 1, s->pageCount(), 1);
+            q->body()->addWidget(n);
+            const DocState st = PdfSource::stateFor(s);
+            const auto show = [=, this] {
+                const PageState &p = *st.pages[n->value() - 1];
+                const double k = std::min(400 / p.rect().width(), 350 / p.rect().height()), dpr = devicePixelRatioF();
+                QImage img = TileRenderer::renderPage(p, k * dpr);
+                img.setDevicePixelRatio(dpr);
+                pic->setPixmap(QPixmap::fromImage(img));
+            };
+            show();
+            connect(n, &Stepper::changed, pic, show);
+            q->addButton(tr("Abbrechen"), TextButton::Tonal, [q] { q->done(); });
+            q->addButton(tr("Einfügen"), TextButton::Primary, [=, this] {
+                const int page = n->value() - 1;
+                q->done();
+                insertPdfObject(s, page);
+            });
+            q->open();
+        });
     });
+}
+
+void MainWindow::insertPdfObject(const std::shared_ptr<PdfSource> &src, int page)
+{
+    std::shared_ptr<PdfSource> s = src;
+    // Enthält die Seite Notizen, werden sie für das Objekt fest eingerechnet
+    if (!s->info(page).items.isEmpty() || s->info(page).ext.any()) {
+        WriteOptions o;
+        o.flattenAll = true;
+        if (const auto flat = PdfSource::open(writePdf(PdfSource::stateFor(s), o)))
+            s = flat;
+    }
+    m_canvas->insertPdfObject(s, page);
 }
 
 void MainWindow::insertTable(int rows, int cols)
@@ -1049,24 +1011,23 @@ void MainWindow::exportPdf(bool flat)
     if (!d)
         return;
     m_canvas->finishEditing();
-    const QString f = QFileDialog::getSaveFileName(this, flat ? tr("Geflattete PDF exportieren") : tr("Kopie speichern"),
-                                                   QFileInfo(d->path()).path() + "/" + d->title() + (flat ? tr(" (flach)") : tr(" (Kopie)")) + ".pdf", "PDF (*.pdf)");
-    if (f.isEmpty())
-        return;
-    if (f == d->path())
-        return toast(tr("Bitte einen anderen Namen wählen, damit deine bearbeitbare Fassung erhalten bleibt."), 6000);
+    const QString start = QFileInfo(d->path()).path() + "/" + d->title() + (flat ? tr(" (flach)") : tr(" (Kopie)")) + ".pdf", own = d->path();
     const DocState st = d->state();
-    QPointer<MainWindow> self(this);
-    toast(tr("Exportiere …"), 60000);
-    QThreadPool::globalInstance()->start([=] {
-        WriteOptions o;
-        o.flattenAll = flat;
-        QString err;
-        const QByteArray b = writePdf(st, o, &err);
-        const bool ok = !b.isEmpty() && paths::writeAtomically(f, b, &err);
-        QMetaObject::invokeMethod(qApp, [=] {
-            if (self)
-                self->toast(ok ? tr("Gespeichert: %1").arg(QFileInfo(f).fileName()) : tr("Export fehlgeschlagen: %1").arg(err), 5000);
+    FilePicker::choose(this, FilePicker::Save, flat ? tr("Geflattete PDF speichern") : tr("Kopie speichern"), start, [=, this](const QString &f) {
+        if (f == own)
+            return toast(tr("Bitte einen anderen Namen wählen, damit deine bearbeitbare Fassung erhalten bleibt."), 6000);
+        QPointer<MainWindow> self(this);
+        toast(tr("Exportiere …"), 60000);
+        QThreadPool::globalInstance()->start([=] {
+            WriteOptions o;
+            o.flattenAll = flat;
+            QString err;
+            const QByteArray b = writePdf(st, o, &err);
+            const bool ok = !b.isEmpty() && paths::writeAtomically(f, b, &err);
+            QMetaObject::invokeMethod(qApp, [=] {
+                if (self)
+                    self->toast(ok ? tr("Gespeichert: %1").arg(QFileInfo(f).fileName()) : tr("Export fehlgeschlagen: %1").arg(err), 5000);
+            });
         });
     });
 }
@@ -1076,14 +1037,16 @@ void MainWindow::exportImages()
     Document *d = current();
     if (!d)
         return;
-    const QString dir = QFileDialog::getExistingDirectory(this, tr("Seiten als Bilder speichern in"), QFileInfo(d->path()).path());
-    if (dir.isEmpty())
-        return;
-    const QVector<int> pages = targetPages();
-    int n = 0;
-    for (int i : pages)
-        n += TileRenderer::renderPage(d->page(i), 200 / 72.0).save(paths::freeName(QStringLiteral("%1/%2 Seite %3.png").arg(dir, d->title()).arg(i + 1)));
-    toast(tr("%n Bild(er) gespeichert", nullptr, n));
+    QVector<QPair<int, PagePtr>> pages;
+    for (int i : targetPages())
+        pages << qMakePair(i, d->state().pages[i]);
+    const QString title = d->title();
+    FilePicker::choose(this, FilePicker::Folder, tr("Als Bild speichern in"), QFileInfo(d->path()).path(), [=, this](const QString &dir) {
+        int n = 0;
+        for (const auto &p : pages)
+            n += TileRenderer::renderPage(*p.second, 200 / 72.0).save(paths::freeName(QStringLiteral("%1/%2 Seite %3.png").arg(dir, title).arg(p.first + 1)));
+        toast(n == 1 ? tr("Bild gespeichert") : tr("%1 Bilder gespeichert").arg(n));
+    });
 }
 
 void MainWindow::printDocument()
@@ -1117,123 +1080,186 @@ void MainWindow::printDocument()
 
 void MainWindow::renameDialog()
 {
-    Document *d = current();
-    if (!d)
+    if (!current())
         return;
-    bool ok = false;
-    const QString n = QInputDialog::getText(this, tr("Umbenennen"), tr("Name der Notiz:"), QLineEdit::Normal, d->title(), &ok);
-    if (!ok)
-        return;
-    const QString old = d->path();
-    QString err;
-    if (!d->rename(n, &err))
-        toast(err);
-    else
-        StartPage::replaceRecent(old, d->path());
+    QPointer<Document> d = current();
+    Sheet::ask(this, tr("Umbenennen"), {}, d->title(), tr("Umbenennen"), [=, this](const QString &n) {
+        if (!d)
+            return;
+        const QString old = d->path();
+        QString err;
+        if (!d->rename(n, &err))
+            toast(err);
+        else
+            StartPage::replaceRecent(old, d->path());
+    });
 }
 
-void MainWindow::openSettings()
+void MainWindow::openSettings(int page)
 {
-    SettingsDialog s(m_tools, m_sync, this);
-    connect(&s, &SettingsDialog::darkChanged, this, &MainWindow::setDark);
-    connect(&s, &SettingsDialog::wheelVisible, m_wheel, &QWidget::setVisible);
-    connect(&s, &SettingsDialog::libraryChanged, m_start, &StartPage::refresh);
-    s.exec();
-    m_start->refresh();
+    auto *s = new Settings(m_tools, m_sync, this, Settings::Page(page));
+    connect(s, &Settings::themeChanged, this, [this] {
+        refreshTools();
+        refreshSaveState();
+        m_canvas->update();
+    });
+    connect(s, &Settings::wheelVisible, m_wheel, &QWidget::setVisible);
+    connect(s, &Settings::dockEdge, this, [this](int e) { m_dock->setEdge(Dock::Edge(e)); });
+    connect(s, &Settings::captions, m_dock, &Dock::setCaptions);
+    connect(s, &Settings::libraryChanged, m_start, &StartPage::refresh);
+    connect(s, &QObject::destroyed, m_start, &StartPage::refresh);
+    s->open();
+}
+
+// ================================================================ Menüs
+
+void MainWindow::newMenu(QWidget *a)
+{
+    Menu::open(a, {{"addpage", tr("Neue Notiz"), [this] { newNote(); }},
+                   {"template", tr("Neue Notiz mit Vorlage"), [this, a] {
+                        // auch aus einem offenen Dokument heraus eine eigene Notiz
+                        showStart();
+                        m_pagePanel->prepare(true);
+                        m_pagePanel->popup(a);
+                    }},
+                   {"folder", tr("PDF öffnen"), [this] { openDialog(); }}});
+}
+
+void MainWindow::insertMenu()
+{
+    Menu::open(m_insert, {{"addpage", tr("Neue Seite"), [this] { showPagePanel(m_insert); }},
+                          {"sidenote", tr("Notizplatz"), [this] { m_extendPanel->popup(m_insert); }},
+                          {"table", tr("Tabelle"), [this] { m_tablePanel->popup(m_insert); }},
+                          {"image", tr("Bild"), [this] { insertImageDialog(); }},
+                          {"pages", tr("PDF-Seiten"), [this] { choosePdfPages(m_canvas->currentPage() + 1); }},
+                          {"pdf", tr("PDF-Objekt"), [this] { insertPdfObjectDialog(); }},
+                          {"snip", tr("Ausschnitt"), [this] { trigger("snip"); }},
+                          {"paste", tr("Einfügen"), [this] { m_canvas->paste(); }}},
+               tr("Einfügen"), m_dock->vertical() || width() > 700 ? 4 : 3);
+}
+
+void MainWindow::statusMenu()
+{
+    QVector<MenuItem> l;
+    if (Document *d = inDocument() ? current() : nullptr) {
+        const bool failed = d->saveState() == Document::Failed;
+        MenuItem m{failed ? "warn" : "check", failed ? tr("Nicht gespeichert") : tr("Gespeichert"), [this, d] {
+                       m_canvas->finishEditing();
+                       toast(d->saveNow() ? tr("Gespeichert") : tr("Speichern fehlgeschlagen: %1").arg(d->saveError()));
+                   }};
+        m.danger = failed;
+        m.sub = failed ? d->saveError() : shortPath(d->path());
+        if (m.sub.size() > 52)
+            m.sub = "…" + m.sub.right(51);
+        l << m;
+    }
+    MenuItem c{m_sync->state() == SyncService::Off ? "cloudoff" : "sync", m_sync->state() == SyncService::Off ? tr("pCloud verbinden") : tr("Mit pCloud abgleichen"), [this] {
+                   if (m_sync->state() == SyncService::Off)
+                       return openSettings(Settings::Storage);
+                   m_sync->syncNow();
+                   toast(m_sync->message());
+               }};
+    c.sub = m_sync->message();
+    l << c;
+    Menu::open(m_status, l);
 }
 
 void MainWindow::mainMenu()
 {
-    auto *m = new QMenu(this);
-    m->setAttribute(Qt::WA_DeleteOnClose);
-    const bool doc = m_stack->currentIndex() == 1 && current();
-    m->addAction(theme::icon("plus"), tr("Neue Notiz"), this, [this] { newNote(); });
-    m->addAction(theme::icon("folder"), tr("PDF öffnen …"), this, &MainWindow::openDialog);
-    if (doc) {
-        m->addAction(theme::icon("edit"), tr("Umbenennen …"), this, &MainWindow::renameDialog);
-        m->addSeparator();
-        m->addAction(theme::icon("flatten"), tr("Diese Seite flatten"), this, [this] { flatten(false); });
-        m->addAction(theme::icon("flatten"), tr("Alles flatten"), this, [this] { flatten(true); });
-        m->addSeparator();
-        m->addAction(theme::icon("share"), tr("Geflattete PDF exportieren …"), this, [this] { exportPdf(true); });
-        m->addAction(theme::icon("save"), tr("Kopie speichern …"), this, [this] { exportPdf(false); });
-        m->addAction(theme::icon("image"), tr("Seite als Bild …"), this, &MainWindow::exportImages);
-        m->addAction(theme::icon("print"), tr("Drucken …"), this, &MainWindow::printDocument);
-    }
-    m->addSeparator();
-    m->addAction(theme::icon("moon"), theme::dark() ? tr("Helle Oberfläche") : tr("Dunkle Oberfläche"), this, [this] { setDark(!theme::dark()); });
-    m->addAction(theme::icon("settings"), tr("Einstellungen …"), this, &MainWindow::openSettings);
-    m->addAction(theme::icon("close"), tr("Beenden"), this, &QWidget::close);
-    m->popup(m_menuBtn->mapToGlobal(QPoint(m_menuBtn->width() - m->sizeHint().width(), m_menuBtn->height() + 4)));
+    const bool doc = inDocument();
+    QVector<MenuItem> l;
+    if (doc)
+        l << MenuItem{"rename", tr("Umbenennen"), [this] { renameDialog(); }}
+          << MenuItem{"share", tr("Teilen und drucken"), {}, true, false, false,
+                      {{"exportpdf", tr("Geflattete PDF speichern"), [this] { exportPdf(true); }, true, false, false, {}, tr("Notizen fest eingerechnet, zum Abgeben")},
+                       {"copy", tr("Kopie speichern"), [this] { exportPdf(false); }, true, false, false, {}, tr("Notizen bleiben bearbeitbar")},
+                       {"image", tr("Seite als Bild"), [this] { exportImages(); }},
+                       {"print", tr("Drucken"), [this] { printDocument(); }}}}
+          << MenuItem{"flatten", tr("Flatten"), {}, true, false, false,
+                      {{"page", tr("Diese Seite"), [this] { flatten(false); }, true, false, false, {}, tr("Notizen fest mit dem Papier verbinden")},
+                       {"pages", tr("Alle Seiten"), [this] { flatten(true); }}}}
+          << MenuItem{};
+    l << MenuItem{theme::dark() ? "sun" : "moon", theme::dark() ? tr("Helle Oberfläche") : tr("Dunkle Oberfläche"), [this] {
+             theme::setDark(!theme::dark());
+             refreshTools();
+             refreshSaveState();
+         }}
+      << MenuItem{isFullScreen() ? "fullexit" : "fullscreen", isFullScreen() ? tr("Vollbild beenden") : tr("Vollbild"), [this] { toggleFullscreen(); }}
+      << MenuItem{"settings", tr("Einstellungen"), [this] { openSettings(); }}
+      << MenuItem{"help", tr("Hilfe zur Bedienung"), [this] { openSettings(Settings::Help); }}
+      << MenuItem{} << MenuItem{"close", tr("Beenden"), [this] { close(); }};
+    Menu::open(m_menuBtn, l);
 }
 
-void MainWindow::pageMenu(const QPoint &g)
+void MainWindow::tabMenu(int i, const QRect &part)
+{
+    if (i < 0 || i >= int(m_docs.size()))
+        return;
+    QVector<MenuItem> l{{"rename", tr("Umbenennen"), [=, this] {
+                             switchTo(i);
+                             renameDialog();
+                         }},
+                        {"folder", tr("Im Ordner zeigen"), [=, this] {
+                             const QString p = m_docs[i].doc->path();
+                             showStart();
+                             m_start->reveal(p);
+                         }},
+                        {"close", tr("Schließen"), [=, this] { closeTab(i); }}};
+    if (m_docs.size() > 1)
+        l << MenuItem{"close", tr("Alle anderen schließen"), [this, keep = m_docs[i].doc.get()] {
+            for (int k = int(m_docs.size()) - 1; k >= 0; --k)
+                if (m_docs[k].doc.get() != keep)
+                    closeTab(k);
+        }};
+    Menu::open(m_tabs, l, {}, 1, part);
+}
+
+void MainWindow::pageMenu(QWidget *anchor)
 {
     Document *d = current();
     if (!d)
         return;
     const QVector<int> p = targetPages();
-    auto *m = new QMenu(this);
-    m->setAttribute(Qt::WA_DeleteOnClose);
-    QMenu *t = m->addMenu(theme::icon("addpage"), tr("Papier ändern"));
-    const bool blank = std::any_of(p.begin(), p.end(), [d](int i) { return d->page(i).blank; });
-    t->setEnabled(blank);
+    MenuItem paper{"template", tr("Papier ändern"), {}};
+    paper.enabled = std::any_of(p.begin(), p.end(), [d](int i) { return d->page(i).blank; });
     for (int k = 0; k < Template::Count; ++k)
-        t->addAction(Template::name(Template::Kind(k)), this, [=] {
+        paper.children << MenuItem{"page", Template::name(Template::Kind(k)), [=] {
             Template x;
             x.kind = Template::Kind(k);
             d->setTemplate(p, x);
-        });
-    m->addAction(theme::icon("pdf"), tr("PDF-Seiten danach einfügen …"), this, [=, this] { insertPdfPages(askOpenPdf(tr("PDF-Seiten einfügen")), p.last() + 1); });
-    m->addAction(theme::icon("sidenote"), tr("Notizplatz …"), this, [this] { m_extendPanel->popup(m_extendBtn); });
-    m->addSeparator();
-    m->addAction(theme::icon("duplicate"), tr("Duplizieren"), this, [=] { d->duplicatePages(p); });
-    m->addAction(theme::icon("rotate"), tr("Nach rechts drehen"), this, [=] { d->rotatePages(p, 90); });
-    m->addAction(theme::icon("undo"), tr("Nach links drehen"), this, [=] { d->rotatePages(p, 270); });
-    m->addAction(theme::icon("flatten"), tr("Flatten"), this, [this] { flatten(false); });
-    m->addSeparator();
-    QAction *del = m->addAction(theme::icon("trash"), tr("Löschen"), this, [=] { d->removePages(p); });
-    del->setEnabled(p.size() < d->pageCount());
-    m->popup(g);
+        }};
+    Menu::open(anchor, {paper,
+                        {"pages", tr("PDF-Seiten danach einfügen"), [=, this] { choosePdfPages(p.last() + 1); }},
+                        {"sidenote", tr("Notizplatz"), [=, this] { m_extendPanel->popup(anchor); }},
+                        {"rotateleft", tr("Nach links drehen"), [=] { d->rotatePages(p, 270); }},
+                        {"flatten", tr("Flatten"), [this] { flatten(false); }},
+                        {"image", tr("Als Bild speichern"), [this] { exportImages(); }},
+                        {"grid", tr("Alle Seiten zeigen"), [this] { showOverview(); }, !m_overview->isVisible()}},
+               p.size() == 1 ? tr("Seite %1").arg(p.first() + 1) : tr("%1 Seiten").arg(p.size()));
 }
 
 void MainWindow::contextMenu(const QPoint &pos)
 {
     if (!current())
         return;
-    auto *m = new QMenu(this);
-    m->setAttribute(Qt::WA_DeleteOnClose);
-    const bool sel = m_canvas->hasSelection();
-    const auto add = [&](const QString &ic, const QString &t, bool on, const std::function<void()> &f) {
-        m->addAction(theme::icon(ic), t, this, f)->setEnabled(on);
-    };
-    add("copy", tr("Kopieren"), sel, [this] { m_canvas->copySelection(); });
-    add("snip", tr("Ausschneiden"), sel, [this] { m_canvas->cutSelection(); });
-    add("save", tr("Einfügen"), true, [this] { m_canvas->paste(); });
-    add("duplicate", tr("Duplizieren"), sel, [this] { m_canvas->duplicateSelection(); });
-    add("trash", tr("Löschen"), sel, [this] { m_canvas->deleteSelection(); });
-    m->addSeparator();
-    add("select", tr("Alles auf der Seite auswählen"), true, [this] { m_canvas->selectAll(); });
-    add("addpage", tr("Seite danach einfügen"), true, [this] { quickAddPage(false); });
-    m->popup(m_canvas->mapToGlobal(pos));
-}
-
-void MainWindow::setDark(bool on)
-{
-    theme::setDark(on);
-    m_canvas->setDark(on);
-    refreshTools();
-    refreshTabs();
-    refreshSaveState();
-    update();
-}
-
-void MainWindow::toggleFullscreen()
-{
-    if (isFullScreen())
-        showNormal();
+    const QPoint at = m_canvas->mapTo(centralWidget(), pos);
+    QVector<MenuItem> l;
+    if (m_canvas->hasSelection())
+        l << MenuItem{"copy", tr("Kopieren"), [this] { m_canvas->copySelection(); }}
+          << MenuItem{"cut", tr("Ausschneiden"), [this] { m_canvas->cutSelection(); }}
+          << MenuItem{"duplicate", tr("Duplizieren"), [this] { m_canvas->duplicateSelection(); }}
+          << MenuItem{"trash", tr("Löschen"), [this] { m_canvas->deleteSelection(); }};
     else
-        showFullScreen();
+        l << MenuItem{"paste", tr("Einfügen"), [this] { m_canvas->paste(); }}
+          << MenuItem{"selectall", tr("Alles auswählen"), [this] {
+                 m_tools->setTool(Tool::Select);
+                 m_canvas->selectAll();
+             }}
+          << MenuItem{"addpage", tr("Seite danach"), [this] { quickAddPage(false); }}
+          << MenuItem{"sidenote", tr("Notizplatz"), [this, at] { m_extendPanel->popupAt(at); }}
+          << MenuItem{"image", tr("Bild"), [this] { insertImageDialog(); }}
+          << MenuItem{"fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); }};
+    Menu::openAt(this, at, l, {}, l.size() > 4 ? 3 : 4);
 }
 
 // ================================================================ Ereignisse
@@ -1243,9 +1269,9 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     QMainWindow::resizeEvent(e);
     PopupPanel::closeCurrent();
     // Auf schmalen Fenstern (Hochformat) die Seitenleiste einklappen
-    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && m_side->isVisible()) {
+    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && m_side->isVisibleTo(m_stack)) {
         m_side->hide();
-        m_sideBtn->setChecked(false);
+        m_sideBtn->setOn(false);
     }
 }
 
@@ -1282,8 +1308,10 @@ void MainWindow::dropEvent(QDropEvent *e)
 
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
-    if (o == m_stage && e->type() == QEvent::Resize) {
-        m_wheel->keepInside();
+    if ((o == m_stage || o == centralWidget()) && e->type() == QEvent::Resize) {
+        if (o == m_stage)
+            m_dock->place();
+        placeAll();
         return false;
     }
     if (e->type() == QEvent::TabletLeaveProximity)

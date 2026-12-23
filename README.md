@@ -6,7 +6,7 @@ Alles wird direkt als normale PDF gespeichert. Deine Striche sind Standard-Anmer
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./notizblatt_0.1.0_amd64.deb
+sudo apt install ./notizblatt_0.2.0_amd64.deb
 ```
 
 Danach steht „Notizblatt“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Notizblatt.
@@ -41,6 +41,8 @@ Die Kameras laufen unter Linux nur eingeschränkt, die Gesichtserkennung gar nic
 
 ## Bedienung
 
+Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
+
 | Womit | Was passiert |
 |---|---|
 | Stift | schreibt; das Radiererende und die Stifttaste radieren (Taste ist umstellbar) |
@@ -48,19 +50,29 @@ Die Kameras laufen unter Linux nur eingeschränkt, die Gesichtserkennung gar nic
 | Zwei Finger | zoomen und verschieben |
 | Zwei Finger tippen | rückgängig (drei Finger: wiederholen) |
 | Doppeltipp | vergrößern oder zurück auf Seitenbreite |
+| Lange drücken | weitere Aktionen, auf Papier, Dateien, Tabs und Seiten; auf Knöpfen erscheint der Name |
 | Handballen | wird ignoriert, solange der Stift in der Nähe ist |
 
-- **Stifte:** antippen wählt aus, nochmal antippen öffnet Farbe, Stärke, Deckkraft und Stiftart: Kugelschreiber, Füller, Kalligrafie, Pinsel, Bleistift, Textmarker. Mit „+“ legst du weitere an.
-- **Schnellkreis:** Mitte antippen öffnet ihn, Mitte ziehen verschiebt ihn. Innen liegen Aktionen, außen deine Stifte, ganz außen die Strichstärke. Lange auf ein inneres Feld drücken belegt es neu.
-- **Platz für Notizen:** Knopf rechts oben neben „Seite hinzufügen“. Er verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
-- **Verschieben:** Lasso wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
+- **Neue Notiz:** auf der Startseite das Papier antippen. „Anpassen“ stellt Linienabstand, Farbe und Größe ein.
+- **Stifte:** antippen wählt aus, nochmal antippen öffnet Farbe, Stärke, Deckkraft und Stiftart: Kugelschreiber, Füller, Kalligrafie, Pinsel, Bleistift, Textmarker. Halten und ziehen sortiert sie um, „+“ legt weitere an.
+- **Werkzeugleiste:** am Griff an einen anderen Rand ziehen. Links oder rechts bleibt mehr Höhe für das Papier.
+- **Schnellkreis:** antippen klappt ihn auf und zu, ziehen verschiebt ihn. Innen liegen Aktionen, außen deine Stifte, ganz außen die Strichstärke. Lange auf ein inneres Feld drücken belegt es neu.
+- **Einfügen** (blauer Knopf in der Leiste): neue Seite, Notizplatz, Tabelle, Bild, PDF-Seiten, Ausschnitt.
+- **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
+- **Verschieben:** „Auswahl“ wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
 - **Saubere Formen:** Form zeichnen und den Stift am Ende kurz stillhalten.
 - **PDF-Ausschnitt:** Rahmen um eine Abbildung ziehen und überall einfügen.
-- **Tabellen:** Mit dem Textwerkzeug in eine Zelle tippen, Tab springt weiter. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
-- **Flatten:** Menü rechts oben. „Geflattete PDF exportieren“ lässt deine bearbeitbare Datei unberührt.
+- **Tabellen:** mit dem Textwerkzeug in eine Zelle tippen. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
+- **Seiten sortieren:** in der Seitenleiste oder der Übersicht eine Seite halten und an ihren Platz ziehen.
+- **Nur Papier** (Knopf mit den vier Ecken): blendet alle Leisten aus. Der Knopf oben rechts holt sie zurück.
+- **Flatten:** Menü rechts oben. „Geflattete PDF speichern“ lässt deine bearbeitbare Datei unberührt.
 
-Tasten: `P` Stift, `E` Radierer, `L` Lasso, `H` Hand, `F` Formen, `T` Text, `M` Textmarkierung, `A` Ausschnitt, `1`–`9` Stifte,
-`Strg+Z`/`Strg+Y`, `Strg+F` suchen, `Strg+N` neue Notiz, `F11` Vollbild.
+**Bildschirmtastatur:** Sie erscheint, sobald du ein Textfeld mit Stift oder Finger antippst, und kann auch griechische Buchstaben und Formelzeichen.
+Öffnet sich gleichzeitig die Tastatur von KDE, schalte eine von beiden aus: in Notizblatt unter Einstellungen → Schreiben,
+in KDE unter Systemeinstellungen → Virtuelle Tastatur.
+
+Mit angesteckter Tastatur gehen auch diese Tasten: `P` Stift, `E` Radierer, `L` Auswahl, `H` Schieben, `F` Formen, `T` Text, `M` Marker, `A` Ausschnitt,
+`1`–`9` Stifte, `Strg+Z`/`Strg+Y`, `Strg+F` suchen, `Strg+N` neue Notiz, `F11` Vollbild.
 
 ## Speichern
 
@@ -71,7 +83,7 @@ Tasten: `P` Stift, `E` Radierer, `L` Lasso, `H` Hand, `F` Formen, `T` Text, `M` 
 
 ## pCloud
 
-Einstellungen → „Ablage und pCloud“. Es gibt zwei Wege:
+Einstellungen → „Ablage“. Es gibt zwei Wege:
 
 - **Über pCloud Drive:** pCloud-Programm für Linux installieren und anmelden (startet es nicht, hilft meist `sudo apt install libfuse2t64`). Notizblatt gleicht den Notizordner mit `pCloudDrive/Notizblatt` ab, und du öffnest PDFs direkt aus pCloud.
 - **Direkt anmelden:** `sudo apt install rclone`, dann „Bei pCloud anmelden“. Dein Browser öffnet sich, Notizblatt sieht dein Passwort nicht.
@@ -99,3 +111,4 @@ Härtetest mit eigenen PDFs (die Originale werden nur gelesen): `NB_FILES=/pfad/
 ## Lizenzhinweis
 
 Notizblatt nutzt MuPDF (AGPL). Für dich selbst ist das egal. Gibst du das Programm weiter, musst du auch den Quelltext mitgeben.
+Die Symbole stammen von Lucide (ISC), die Schrift ist Inter (OFL). Details stehen in `packaging/copyright`.

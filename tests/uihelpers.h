@@ -111,6 +111,23 @@ struct Ui {
         static QPointingDevice *d = QTest::createTouchDevice();
         return d;
     }
+    // Finger wie vom System: antippen, halten, ziehen (Fensterkoordinaten)
+    void touchDrag(const QPoint &from, const QPoint &to, int holdMs = 0)
+    {
+        QWindow *win = w->windowHandle();
+        QTest::touchEvent(win, finger()).press(1, from);
+        if (holdMs)
+            QTest::qWait(holdMs);
+        for (int i = 1; i <= 10 && from != to; ++i) {
+            QTest::touchEvent(win, finger()).move(1, from + (to - from) * i / 10);
+            QTest::qWait(8);
+        }
+        QTest::touchEvent(win, finger()).release(1, to);
+        QCoreApplication::processEvents();
+    }
+    void touchTap(const QPoint &p, int holdMs = 0) { touchDrag(p, p, holdMs); }
+    QPoint mid(const QWidget *x) const { return x->mapTo(w.get(), x->rect().center()); }
+    template <class T = QWidget> T *find(const char *name) const { return w->findChild<T *>(name); }
     void shot(const QString &name, QWidget *what = nullptr)
     {
         static const QString dirName = qEnvironmentVariable("NB_KEEP");
@@ -134,7 +151,7 @@ inline void waitPenIdle() { QTest::qWait(480); }
         QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough); \
         QApplication app(argc, argv);                                                        \
         app.setStyle("Fusion");                                                              \
-        theme::setDark(false);                                                               \
+        theme::load();                                                                       \
         QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));                     \
         Class t;                                                                             \
         return QTest::qExec(&t, argc, argv);                                                 \

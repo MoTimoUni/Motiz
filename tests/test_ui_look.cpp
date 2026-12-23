@@ -2,7 +2,7 @@
 // und Messungen: Verzögerung beim Schreiben, Blättern in großen Dateien.
 #include "uihelpers.h"
 
-#include "ui/SettingsDialog.h"
+#include "ui/Keyboard.h"
 
 #include <QElapsedTimer>
 
@@ -23,57 +23,152 @@ class TestUiLook : public QObject {
         l << makeTable({60, 400, 480, 120}, 4, 3);
         return l;
     }
-private slots:
-    void windows()
+    static void style(bool dark)
     {
-        for (int dark = 0; dark < 2; ++dark) {
-            theme::setDark(dark);
-            const QString s = dark ? "-dunkel" : "";
-            Ui u;
-            u.c()->setDark(dark);
-            u.note(Template::Grid);
-            u.d()->addItems(0, richItems());
-            u.shot("note" + s);
-            u.t()->setTool(Tool::Select);
-            u.c()->select(0, {u.d()->page(0).items[6]});
-            u.shot("auswahlleiste" + s);
-        }
-        theme::setDark(false);
+        QSettings().setValue("accent", 0);
+        theme::load();
+        theme::setDark(dark);
     }
-    void panels()
+    static void samples(Ui &u)
     {
-        for (int dark = 0; dark < 2; ++dark) {
-            theme::setDark(dark);
-            Ui u({1280, 860}, false);
-            u.c()->setDark(dark);
-            u.note(Template::Blank);
-            int i = 0;
-            for (PopupPanel *p : u.w->findChildren<PopupPanel *>()) {
-                QWidget *anchor = u.w->findChild<QToolButton *>("btn-shapes");
-                p->popup(anchor);
-                QTest::qWait(30);
-                QVERIFY(p->isVisible());
-                QVERIFY2(p->parentWidget()->rect().contains(p->geometry()), p->metaObject()->className());
-                u.shot(QStringLiteral("feld-%1-%2%3").arg(i++).arg(p->metaObject()->className(), dark ? "-dunkel" : ""), p);
-            }
-            SettingsDialog s(u.t(), u.w->findChild<SyncService *>(), u.w.get());
-            s.show();
-            u.shot(dark ? "einstellungen-dunkel" : "einstellungen", &s);
-            s.findChild<QTabWidget *>()->setCurrentIndex(1);
-            u.shot(dark ? "einstellungen2-dunkel" : "einstellungen2", &s);
+        // Ein paar Dateien für Startseite und Auswahl
+        QDir().mkpath(paths::library() + "/Biologie");
+        QDir().mkpath(paths::library() + "/Statistik");
+        const auto put = [&](const QString &name, const DocState &st) {
+            QFile f(paths::library() + "/" + name + ".pdf");
+            if (f.open(QIODevice::WriteOnly))
+                f.write(writePdf(st, {}));
+            f.close();
+            StartPage::addRecent(f.fileName());
+        };
+        const Template::Kind k[] = {Template::Grid, Template::Lined, Template::Dots, Template::Cornell};
+        const char *names[] = {"Zellbiologie 03", "Lineare Algebra Übung", "Skizzen", "Vorlesung Statistik mit sehr langem Namen"};
+        for (int i = 0; i < 4; ++i) {
+            DocState st;
+            PageState p = *blankPage(k[i]);
+            p.items = i == 2 ? richItems().mid(5) : richItems();
+            st.pages << std::make_shared<const PageState>(p);
+            put(names[i], st);
         }
-        theme::setDark(false);
+        put("Skript Kapitel 1", PdfSource::stateFor(PdfSource::open(foreignPdf(3))));
+        u.w->showStart();
+        QTest::qWait(500);
+    }
+    void window(bool dark)
+    {
+        Ui u;
+        style(dark);
+        const QString s = dark ? "-dunkel" : "";
+        u.note(Template::Grid);
+        u.d()->addItems(0, richItems());
+        u.w->trigger("addpage");
+        u.w->trigger("addpage");
+        u.c()->goToPage(0);
+        u.shot("note" + s);
+        u.t()->setTool(Tool::Select);
+        u.c()->select(0, {u.d()->page(0).items[6]});
+        u.shot("auswahlleiste" + s);
+        u.c()->clearSelection();
+        QTest::mouseClick(u.w->wheel(), Qt::LeftButton, {}, u.w->wheel()->centerPos().toPoint());
+        u.shot("kreis" + s, u.w->centralWidget());
+        QTest::mouseClick(u.find("btn-insert"), Qt::LeftButton);
+        u.shot("einfuegen" + s);
+        PopupPanel::closeCurrent();
+        QTest::mouseClick(u.find("btn-menu"), Qt::LeftButton);
+        u.shot("menue" + s);
+        PopupPanel::closeCurrent();
+        u.w->trigger("overview");
+        u.shot("uebersicht" + s);
+    }
+    void panels(bool dark)
+    {
+        Ui u({1280, 860}, false);
+        style(dark);
+        u.note(Template::Blank);
+        int i = 0;
+        for (PopupPanel *p : u.w->findChildren<PopupPanel *>()) {
+            p->popup(u.find("btn-shapes"));
+            QTest::qWait(30);
+            QVERIFY(p->isVisible());
+            QVERIFY2(p->parentWidget()->rect().contains(p->geometry()), p->metaObject()->className());
+            u.shot(QStringLiteral("feld-%1-%2%3").arg(i++).arg(p->metaObject()->className(), dark ? "-dunkel" : ""), p);
+        }
+    }
+    void start(bool dark)
+    {
+        Ui u;
+        style(dark);
+        samples(u);
+        const QString s = dark ? "-dunkel" : "";
+        u.shot("start" + s);
+        u.w->findChild<StartPage *>()->setTab(1);
+        emit u.w->findChild<StartPage *>()->grid()->menuRequested(paths::library() + "/Skizzen.pdf", u.w->findChild<StartPage *>()->grid()->menuRect(3));
+        u.shot("start-ordner" + s);
+        PopupPanel::closeCurrent();
+        QTest::mouseClick(u.find("open-pdf"), Qt::LeftButton);
+        u.shot("dateiauswahl" + s);
+    }
+    void settings(bool dark)
+    {
+        Ui u;
+        style(dark);
+        u.note();
+        auto *s = new Settings(u.t(), u.w->findChild<SyncService *>(), u.w.get());
+        s->open();
+        for (int i = 0; i < 4; ++i) {
+            s->showPage(Settings::Page(i));
+            u.shot(QStringLiteral("einstellungen%1%2").arg(i).arg(dark ? "-dunkel" : ""));
+        }
+        s->done();
+        Sheet::ask(u.w.get(), "Umbenennen", {}, "Zellbiologie 03", "Umbenennen", [](const QString &) {});
+        Keyboard::widget()->popup();
+        u.shot(dark ? "tastatur-dunkel" : "tastatur");
+        Sheet::active()->done();
+        pickColor(u.w.get(), QColor("#1F6FEB"), [](const QColor &) {});
+        u.shot(dark ? "farbe-dunkel" : "farbe");
+    }
+private slots:
+    void windowLight() { window(false); }
+    void windowDark() { window(true); }
+    void panelsLight() { panels(false); }
+    void panelsDark() { panels(true); }
+    void startLight() { start(false); }
+    void startDark() { start(true); }
+    void settingsLight() { settings(false); }
+    void settingsDark() { settings(true); }
+    void docks()
+    {
+        Ui u({1440, 960});
+        style(false);
+        QVERIFY(u.open(foreignPdf(3)));
+        auto *d = u.w->findChild<Dock *>();
+        const char *names[] = {"oben", "unten", "links", "rechts"};
+        for (int e = 0; e < 4; ++e) {
+            d->setEdge(Dock::Edge(e));
+            QTest::qWait(20);
+            QVERIFY(d->parentWidget()->rect().contains(d->geometry()));
+            for (IconButton *b : d->findChildren<IconButton *>())
+                QVERIFY2(d->rect().contains(b->geometry()), names[e]);
+            u.shot(QStringLiteral("leiste-%1").arg(names[e]));
+        }
+        u.w->trigger("focus");
+        u.shot("nurpapier");
     }
     void portrait()
     {
         // Surface hochkant: 2880x1920 bei 200 % -> 960 breit
         Ui u({960, 1400});
+        style(false);
         QVERIFY(u.open(foreignPdf(3)));
         u.shot("hochkant");
         u.w->resize(720, 900);
         u.shot("schmal");
         // Leisten dürfen nicht breiter werden als das Fenster
         QCOMPARE(u.w->width(), 720);
+        samples(u);
+        u.shot("schmal-start");
+        QTest::mouseClick(u.find("open-pdf"), Qt::LeftButton);
+        u.shot("schmal-auswahl");
     }
     void writingLatency()
     {

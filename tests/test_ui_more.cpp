@@ -172,16 +172,11 @@ private slots:
         f.close();
         if (QProcess::execute("qpdf", {"--encrypt", "auf", "chef", "256", "--", plain, locked}) != 0)
             QSKIP("qpdf fehlt");
-        QTimer t;
-        connect(&t, &QTimer::timeout, this, [&] {
-            if (auto *d = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
-                t.stop();
-                d->setTextValue("auf");
-                d->accept();
-            }
-        });
-        t.start(30);
         u.w->openPath(locked);
+        QTRY_VERIFY(Sheet::active());
+        Sheet::active()->findChild<QLineEdit *>()->setText("auf");
+        QTest::mouseClick(Sheet::active()->findChild<TextButton *>("sheet-ok"), Qt::LeftButton);
+        QVERIFY(!Sheet::active());
         QTRY_COMPARE_WITH_TIMEOUT(u.w->documentCount(), 1, 5000);
         u.draw({{100, 300}, {200, 300}});
         QVERIFY2(u.d()->saveNow(), qPrintable(u.d()->saveError()));
@@ -199,13 +194,12 @@ private slots:
         Ui u;
         QVERIFY(u.open(foreignPdf(4), "haupt.pdf"));
         const QVector<PagePtr> p0 = u.d()->state().pages;
-        PageModel *m = nullptr;
-        for (QListView *l : u.w->findChildren<QListView *>())
-            if (auto *x = qobject_cast<PageModel *>(l->model()))
-                m = x;
-        QVERIFY(m);
-        std::unique_ptr<QMimeData> d(m->mimeData({m->index(3)}));
-        m->dropMimeData(d.get(), Qt::MoveAction, 1, 0, {});
+        // Letzte Seite mit dem Finger halten und an die zweite Stelle ziehen
+        u.w->trigger("overview");
+        PageGrid *g = u.w->findChild<Overview *>()->grid();
+        QTest::qWait(30);
+        const QRect to = g->pageRect(1);
+        u.touchDrag(g->mapTo(u.w.get(), g->pageRect(3).center()), g->mapTo(u.w.get(), QPoint(to.left() + 8, to.center().y())), 450);
         QTRY_COMPARE(u.d()->page(1).id, p0[3]->id);
         QCOMPARE(u.d()->page(2).id, p0[1]->id);
         // Seiten aus einer anderen PDF

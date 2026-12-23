@@ -1,16 +1,18 @@
 #include "QuickWheel.h"
 
+#include "Sheets.h"
 #include "Theme.h"
 
 #include <QContextMenuEvent>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSettings>
 #include <QtMath>
 #include <cmath>
 
-constexpr double R0 = 31, R1a = 36, R1b = 82, R2a = 86, R2b = 128, R3a = 132, R3b = 149, kFull = 154;
+// Mitte, Aktionen, Stifte, Regler für die Stärke
+constexpr double R0 = 34, RA = 68, RP = 116, RW = 149, kFull = 164;
+constexpr double kChip = 21;
 constexpr int kSlots = 8;
 // Bogen für die Strichstärke: oben offen, 300 Grad
 constexpr double kArc0 = 240, kArcLen = 300;
@@ -21,10 +23,11 @@ const QVector<QuickWheel::ActionInfo> &QuickWheel::available()
     static const QVector<ActionInfo> a = {
         {"undo", "undo", "Rückgängig"},      {"redo", "redo", "Wiederholen"},      {"eraser", "eraser", "Radierer"},
         {"select", "select", "Auswählen"},   {"hand", "hand", "Verschieben"},      {"text", "text", "Text"},
-        {"shape", "shapes", "Formen"},       {"mark", "mark", "PDF-Text markieren"}, {"addpage", "addpage", "Seite hinzufügen"},
-        {"extend", "sidenote", "Notizplatz"}, {"table", "table", "Tabelle"},       {"image", "image", "Bild einfügen"},
-        {"snip", "snip", "PDF-Ausschnitt"},  {"paste", "copy", "Einfügen"},        {"fit", "fitwidth", "Seitenbreite"},
+        {"shape", "shapes", "Formen"},       {"mark", "mark", "Text markieren"}, {"addpage", "addpage", "Neue Seite"},
+        {"extend", "sidenote", "Notizplatz"}, {"table", "table", "Tabelle"},       {"image", "image", "Bild"},
+        {"snip", "snip", "Ausschnitt"},      {"paste", "paste", "Einfügen"},        {"fit", "fitwidth", "Seitenbreite"},
         {"search", "search", "Suchen"},      {"fullscreen", "fullscreen", "Vollbild"},
+        {"focus", "focus", "Nur Papier"},    {"overview", "grid", "Seitenübersicht"},
     };
     return a;
 }
@@ -33,6 +36,7 @@ QuickWheel::QuickWheel(ToolState *t, QWidget *parent) : QWidget(parent), m_t(t)
 {
     setAttribute(Qt::WA_NoMousePropagation);
     setCursor(Qt::ArrowCursor);
+    new Shadow(this, R0, 2);
     QSettings s;
     m_slots = s.value("wheel/slots").toStringList();
     if (m_slots.size() != kSlots)
@@ -40,7 +44,10 @@ QuickWheel::QuickWheel(ToolState *t, QWidget *parent) : QWidget(parent), m_t(t)
     m_hold.setSingleShot(true);
     m_hold.setInterval(520);
     connect(&m_hold, &QTimer::timeout, this, &QuickWheel::longPress);
-    connect(t, &ToolState::stateChanged, this, qOverload<>(&QWidget::update));
+    connect(t, &ToolState::stateChanged, this, [this] {
+        m_chips.clear();
+        update();
+    });
     connect(t, &ToolState::toolChanged, this, qOverload<>(&QWidget::update));
     const QPointF rel = s.value("wheel/pos", QPointF(0.93, 0.8)).toPointF();
     m_open = false;
@@ -49,10 +56,11 @@ QuickWheel::QuickWheel(ToolState *t, QWidget *parent) : QWidget(parent), m_t(t)
 
 void QuickWheel::applySize(const QPointF &c)
 {
-    const int d = m_open ? int(2 * kFull) : 68;
+    const int d = int(2 * (m_open ? kFull : R0));
     setFixedSize(d, d);
     // Nur der Kreis selbst nimmt Eingaben an, die Ecken gehören der Seite darunter
-    setMask(QRegion(rect().adjusted(1, 1, -1, -1), QRegion::Ellipse));
+    setMask(QRegion(rect().adjusted(-1, -1, 1, 1), QRegion::Ellipse));
+    Shadow::of(this)->setShape(d / 2.0, m_open ? 3 : 2);
     move((c - QPointF(d / 2.0, d / 2.0)).toPoint());
     keepInside();
     update();
@@ -69,6 +77,27 @@ void QuickWheel::keepInside()
             move((QPointF(rel.x() * p.width(), rel.y() * p.height()) - QPointF(width() / 2.0, height() / 2.0)).toPoint());
     }
     move(std::clamp(x(), 4, std::max(4, p.width() - width() - 4)), std::clamp(y(), 4, std::max(4, p.height() - height() - 4)));
+    if (m_open || m_moved)
+        return;
+    // Neben die Leisten rücken, auf dem kürzesten Weg, der im Fenster bleibt
+    const QRect all = QRect(QPoint(), p).adjusted(4, 4, -4, -4);
+    for (const QRect &bar : std::as_const(m_avoid)) {
+        const QRect b = bar.adjusted(-8, -8, 8, 8), g = geometry();
+        if (!b.intersects(g))
+            continue;
+        const QPoint ways[] = {{b.left() - g.width() - g.x(), 0}, {b.right() + 1 - g.x(), 0}, {0, b.top() - g.height() - g.y()}, {0, b.bottom() + 1 - g.y()}};
+        QPoint best;
+        for (const QPoint &w : ways)
+            if (all.contains(g.translated(w)) && (best.isNull() || w.manhattanLength() < best.manhattanLength()))
+                best = w;
+        move(pos() + best);
+    }
+}
+
+void QuickWheel::setAvoid(const QVector<QRect> &bars)
+{
+    m_avoid = bars;
+    keepInside();
 }
 
 void QuickWheel::setExpanded(bool on)
@@ -80,6 +109,7 @@ void QuickWheel::setExpanded(bool on)
         // Lage merken, damit der Kreis nach dem Zuklappen wieder am alten Platz sitzt
         setProperty("home", c);
         m_open = true;
+        m_opened.start();
         applySize(c);
     } else {
         const bool wasMoved = property("movedOpen").toBool();
@@ -106,39 +136,53 @@ static QPointF polar(const QPointF &c, double r, double deg)
 
 static double slotAngle(int i, int n) { return 90 - 360.0 * i / n; } // Feld 0 oben, im Uhrzeigersinn
 
-QPointF QuickWheel::actionPos(int i) const { return polar(QRectF(rect()).center(), (R1a + R1b) / 2, slotAngle(i, kSlots)); }
-QPointF QuickWheel::penPos(int i) const { return polar(QRectF(rect()).center(), (R2a + R2b) / 2, slotAngle(i, penCount())); }
+QPointF QuickWheel::actionPos(int i) const { return polar(QRectF(rect()).center(), RA, slotAngle(i, kSlots)); }
+QPointF QuickWheel::penPos(int i) const { return polar(QRectF(rect()).center(), RP, slotAngle(i, penCount())); }
 
 QuickWheel::Hit QuickWheel::hitTest(const QPointF &p) const
 {
     const QPointF d = p - QRectF(rect()).center();
     const double r = std::hypot(d.x(), d.y());
     if (!m_open)
-        return {r <= 34 ? Center : Outside, 0};
-    if (r <= (R0 + R1a) / 2)
+        return {r <= R0 ? Center : Outside, 0};
+    if (r <= R0 + 7)
         return {Center, 0};
     const double a = qRadiansToDegrees(std::atan2(-d.y(), d.x()));
     auto sector = [&](int n) { return int(std::fmod(std::round((90 - a) / (360.0 / n)) + 2 * n, n)); };
-    if (r <= (R1b + R2a) / 2)
+    if (r <= (RA + RP) / 2)
         return {ActionRing, sector(kSlots)};
-    if (r <= (R2b + R3a) / 2)
+    if (r <= RP + kChip + 1)
         return {PenRing, sector(penCount())};
     if (r <= kFull)
         return {WidthRing, 0};
     return {};
 }
 
-static QPainterPath ringSector(const QPointF &c, double r0, double r1, double mid, double span)
+// Stift als Schriftprobe auf einem runden Stück Papier: zeigt Farbe, Stärke und Art zugleich
+static void paintSample(QPainter &p, const PenPreset &q, const QPointF &c, double r)
 {
-    const double pad = span >= 359 ? 0 : 1.2;
-    QPainterPath p;
-    const QRectF o(c.x() - r1, c.y() - r1, 2 * r1, 2 * r1), i(c.x() - r0, c.y() - r0, 2 * r0, 2 * r0);
-    const double a0 = mid - span / 2 + pad, len = span - 2 * pad;
-    p.arcMoveTo(o, a0);
-    p.arcTo(o, a0, len);
-    p.arcTo(i, a0 + len, -len);
-    p.closeSubpath();
-    return p;
+    p.save();
+    p.setPen(QPen(theme::dark() ? QColor(255, 255, 255, 60) : QColor(20, 30, 60, 38), 1));
+    p.setBrush(Qt::white);
+    p.drawEllipse(c, r, r);
+    QPainterPath clip;
+    clip.addEllipse(c, r - 1, r - 1);
+    p.setClipPath(clip);
+    Item it;
+    it.type = ItemType::Stroke;
+    it.pen = q.kind;
+    it.color = q.color;
+    it.opacity = q.opacity;
+    it.dash = q.dash;
+    it.nibAngle = q.nibAngle;
+    it.width = std::clamp(q.width * 1.25, 1.2, r * 0.8);
+    const bool flat = q.kind == PenKind::Highlighter;
+    for (int i = 0; i <= 40; ++i) {
+        const double t = i / 40.0;
+        it.pts << StrokePoint{float(c.x() + r * (flat ? 1.3 : 0.62) * (2 * t - 1)), float(c.y() - r * (flat ? 0 : 0.34) * std::sin(t * 6.28)), float(0.25 + 0.5 * std::sin(t * 3.1))};
+    }
+    paintItem(p, *finalize(std::move(it)));
+    p.restore();
 }
 
 void QuickWheel::paintEvent(QPaintEvent *)
@@ -148,107 +192,87 @@ void QuickWheel::paintEvent(QPaintEvent *)
     const theme::Colors &c = theme::colors();
     const QPointF m = QRectF(rect()).center();
     const double dpr = devicePixelRatioF();
-    auto icon = [&](const QString &n, const QPointF &at, int size, const QColor &col) {
-        p.drawPixmap(QPointF(at.x() - size / 2.0, at.y() - size / 2.0), theme::pixmap(n, size, col, dpr));
-    };
     const PenPreset &pen = m_t->pen();
     const Tool tool = m_t->tool();
+    // Proben einmal zeichnen und merken, der Kreis wird bei jedem Scrollen neu ausgegeben
+    const auto chip = [&](int i, const QPointF &at, double r) {
+        const int key = i * 100 + int(r);
+        QPixmap &pm = m_chips[key];
+        if (pm.isNull() || pm.devicePixelRatio() != dpr) {
+            pm = QPixmap(qCeil((2 * r + 4) * dpr), qCeil((2 * r + 4) * dpr));
+            pm.setDevicePixelRatio(dpr);
+            pm.fill(Qt::transparent);
+            QPainter q(&pm);
+            q.setRenderHint(QPainter::Antialiasing);
+            paintSample(q, m_t->pens()[i], {r + 2, r + 2}, r);
+        }
+        p.drawPixmap(at - QPointF(r + 2, r + 2), pm);
+    };
+    const auto disc = [&](const QPointF &at, double r, const QBrush &b, const QPen &pn = Qt::NoPen) {
+        p.setPen(pn);
+        p.setBrush(b);
+        p.drawEllipse(at, r, r);
+    };
+    disc(m, m.x() - 0.5, c.panel, QPen(theme::dark() ? c.border : QColor(20, 24, 48, 22), 1));
 
     if (m_open) {
-        p.setPen(QPen(c.barBorder, 1));
-        QColor bg = c.panel;
-        bg.setAlpha(246);
-        p.setBrush(bg);
-        p.drawEllipse(m, kFull - 2, kFull - 2);
-
+        for (double r : {(R0 + RA - kChip) / 2 + 2, (RA + RP) / 2})
+            if (r > R0 + 8)
+                disc(m, r, Qt::NoBrush, QPen(theme::mix(c.panel, c.border, 0.8), 1));
         // Aktionen
         for (int i = 0; i < kSlots; ++i) {
             const QString id = m_slots[i];
-            const double a = slotAngle(i, kSlots);
+            const QPointF at = polar(m, RA, slotAngle(i, kSlots));
             const bool active = (id == "eraser" && tool == Tool::Eraser) || (id == "select" && tool == Tool::Select) || (id == "hand" && tool == Tool::Hand) ||
                                 (id == "text" && tool == Tool::Text) || (id == "shape" && tool == Tool::Shape) || (id == "mark" && tool == Tool::TextMark) ||
                                 (id == "snip" && tool == Tool::Snip);
             const bool pressed = m_press.zone == ActionRing && m_press.index == i;
             const bool off = (id == "undo" && !m_undo) || (id == "redo" && !m_redo);
-            p.setPen(Qt::NoPen);
-            p.setBrush(pressed ? c.pressed : active ? c.checked : c.field);
-            p.drawPath(ringSector(m, R1a, R1b, a, 360.0 / kSlots));
+            if (pressed || active)
+                disc(at, 22, pressed ? c.pressed : c.soft);
             for (const ActionInfo &ai : available())
-                if (ai.id == id)
-                    icon(ai.icon, polar(m, (R1a + R1b) / 2, a), 25, off ? c.barBorder : active ? c.accent : c.text);
+                if (ai.id == id) {
+                    p.setOpacity(off ? 0.3 : 1);
+                    theme::icon(p, ai.icon, at, 25, active ? c.accent : c.text);
+                    p.setOpacity(1);
+                }
         }
         // Stifte
         const int n = penCount();
         for (int i = 0; i < n; ++i) {
-            const PenPreset &q = m_t->pens()[i];
-            const double a = slotAngle(i, n);
+            const QPointF at = polar(m, RP, slotAngle(i, n));
             const bool sel = tool == Tool::Pen && m_t->penIndex() == i;
-            const bool pressed = m_press.zone == PenRing && m_press.index == i;
-            p.setPen(Qt::NoPen);
-            p.setBrush(pressed ? c.pressed : sel ? c.checked : c.field);
-            p.drawPath(ringSector(m, R2a, R2b, a, 360.0 / n));
-            const QPointF at = polar(m, (R2a + R2b) / 2, a);
-            QColor col = q.color;
-            col.setAlphaF(float(0.35 + 0.65 * q.opacity));
-            p.setPen(QPen(QColor(0, 0, 0, 45), 1));
-            p.setBrush(col);
-            if (q.kind == PenKind::Highlighter) {
-                p.drawRoundedRect(QRectF(at.x() - 11, at.y() - 7, 22, 14), 3, 3);
-            } else {
-                const double r = std::clamp(4.5 + q.width * 1.5, 5.0, 13.0);
-                if (q.kind == PenKind::Calligraphy) {
-                    p.save();
-                    p.translate(at);
-                    p.rotate(-q.nibAngle);
-                    p.drawEllipse(QPointF(0, 0), 13, 5);
-                    p.restore();
-                } else {
-                    p.drawEllipse(at, r, r);
-                }
-            }
+            if (sel)
+                disc(at, kChip + 1.5, Qt::NoBrush, QPen(c.accent, 3));
+            chip(i, at, m_press.zone == PenRing && m_press.index == i ? kChip - 4 : sel ? kChip - 2 : kChip - 1);
         }
         // Strichstärke
-        const QRectF arc(m.x() - (R3a + R3b) / 2, m.y() - (R3a + R3b) / 2, R3a + R3b, R3a + R3b);
+        const QRectF arc(m.x() - RW, m.y() - RW, 2 * RW, 2 * RW);
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(c.barBorder, 5, Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(c.field, 7, Qt::SolidLine, Qt::RoundCap));
         p.drawArc(arc, int(kArc0 * 16), int(-kArcLen * 16));
         const double t = std::clamp(std::log(pen.width / kMinW) / std::log(kMaxW / kMinW), 0.0, 1.0);
-        p.setPen(QPen(c.accent, 5, Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(c.accent, 7, Qt::SolidLine, Qt::RoundCap));
         p.drawArc(arc, int(kArc0 * 16), int(-kArcLen * t * 16));
-        p.setPen(QPen(c.accent, 2));
-        p.setBrush(c.panel);
-        p.drawEllipse(polar(m, (R3a + R3b) / 2, kArc0 - kArcLen * t), 8, 8);
-    } else {
-        p.setOpacity(underMouse() ? 1 : 0.88);
+        const QPointF k = polar(m, RW, kArc0 - kArcLen * t);
+        theme::shadow(p, QRectF(k.x() - 11, k.y() - 11, 22, 22), 11, 1);
+        disc(k, 10, c.panel, QPen(c.accent, m_press.zone == WidthRing ? 5 : 3));
     }
 
     // Mitte: zeigt das aktuelle Werkzeug
-    p.setPen(QPen(m_open ? c.accent : c.barBorder, m_open ? 2 : 1.4));
-    p.setBrush(c.panel);
-    p.drawEllipse(m, R0 - 1, R0 - 1);
-    if (tool == Tool::Pen) {
-        QColor col = pen.color;
-        col.setAlphaF(float(0.35 + 0.65 * pen.opacity));
-        p.setPen(QPen(QColor(0, 0, 0, 50), 1));
-        p.setBrush(col);
-        const double r = pen.kind == PenKind::Highlighter ? 17 : std::clamp(8 + pen.width * 1.4, 9.0, 21.0);
-        if (pen.kind == PenKind::Highlighter)
-            p.drawRoundedRect(QRectF(m.x() - 16, m.y() - 9, 32, 18), 4, 4);
-        else
-            p.drawEllipse(m, r, r);
-        if (m_open && m_press.zone == WidthRing) {
-            QFont f = font();
-            f.setPixelSize(12);
-            f.setBold(true);
-            p.setFont(f);
-            p.setPen(pen.color.lightness() > 140 ? Qt::black : Qt::white);
-            p.drawText(QRectF(m.x() - 24, m.y() - 10, 48, 20), Qt::AlignCenter, QLocale().toString(pen.width, 'f', 1));
-        }
+    if (m_open && m_press.zone == WidthRing) {
+        disc(m, R0 - 6, c.soft);
+        p.setFont(theme::font(17, 700));
+        p.setPen(c.accent);
+        p.drawText(QRectF(m.x() - 30, m.y() - 12, 60, 24), Qt::AlignCenter, QLocale().toString(pen.width, 'f', 1));
+    } else if (tool == Tool::Pen) {
+        chip(m_t->penIndex(), m, R0 - 6);
     } else {
         static const QHash<int, QString> icons = {{int(Tool::Eraser), "eraser"}, {int(Tool::Select), "select"}, {int(Tool::Hand), "hand"},
                                                   {int(Tool::Shape), "shapes"},  {int(Tool::Text), "text"},     {int(Tool::TextMark), "mark"},
                                                   {int(Tool::Snip), "snip"}};
-        icon(icons.value(int(tool)), m, 30, c.accent);
+        disc(m, R0 - 6, c.soft);
+        theme::icon(p, icons.value(int(tool)), m, 28, c.accent);
     }
 }
 
@@ -316,10 +340,14 @@ void QuickWheel::mouseReleaseEvent(QMouseEvent *e)
             setExpanded(!m_open);
         }
         m_moved = false;
+        keepInside();
         return;
     }
     const Hit now = hitTest(e->position());
     if (now.zone != h.zone || now.index != h.index)
+        return;
+    // Doppelt getippt? Am Rand rückt der Kreis beim Aufklappen nach innen, dann läge hier schon ein anderes Feld
+    if (m_opened.isValid() && m_opened.elapsed() < 400 && QLineF(mapToParent(e->position()), property("home").toPointF()).length() < 16)
         return;
     if (h.zone == ActionRing)
         emit triggered(m_slots[h.index]);
@@ -350,17 +378,15 @@ void QuickWheel::contextMenuEvent(QContextMenuEvent *e)
 
 void QuickWheel::chooseAction(int slot, const QPoint &g)
 {
-    auto *m = new QMenu(window());
-    m->setAttribute(Qt::WA_DeleteOnClose);
+    QVector<MenuItem> l;
     for (const ActionInfo &a : available()) {
-        QAction *act = m->addAction(theme::icon(a.icon), a.label);
-        act->setCheckable(true);
-        act->setChecked(m_slots[slot] == a.id);
-        connect(act, &QAction::triggered, this, [this, slot, id = a.id] {
-            m_slots[slot] = id;
-            QSettings().setValue("wheel/slots", m_slots);
-            update();
-        });
+        MenuItem m{a.icon, a.label, [this, slot, id = a.id] {
+                       m_slots[slot] = id;
+                       QSettings().setValue("wheel/slots", m_slots);
+                       update();
+                   }};
+        m.checked = m_slots[slot] == a.id;
+        l << m;
     }
-    m->popup(g);
+    Menu::openAt(this, uiRoot(this)->mapFromGlobal(g), l, tr("Was soll hier liegen?"), 4);
 }

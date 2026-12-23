@@ -1,0 +1,312 @@
+#include "Settings.h"
+
+#include "Bars.h"
+#include "Files.h"
+#include "Keyboard.h"
+#include "Theme.h"
+#include "core/Document.h"
+
+#include <QDir>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPainter>
+#include <QProcess>
+#include <QScrollArea>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStandardPaths>
+
+namespace {
+// Zeile mit Symbol, Überschrift und Erklärung
+class InfoRow : public QWidget {
+public:
+    InfoRow(const QString &icon, const QString &title, const QString &sub) : m_icon(icon)
+    {
+        auto *l = new QVBoxLayout(this);
+        l->setContentsMargins(60, 6, 0, 6);
+        l->setSpacing(1);
+        auto *t = new QLabel(title);
+        t->setFont(theme::font(15, 600));
+        t->setWordWrap(true);
+        l->addWidget(t);
+        l->addWidget(dimLabel(sub));
+        setMinimumHeight(54);
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(theme::colors().soft);
+        const QPointF c(24, height() / 2.0);
+        p.drawEllipse(c, 21, 21);
+        theme::icon(p, m_icon, c, 22, theme::colors().accent);
+    }
+private:
+    QString m_icon;
+};
+} // namespace
+
+Settings::Settings(ToolState *t, SyncService *sync, QWidget *window, Page start) : Sheet(window, tr("Einstellungen"), 640, 760)
+{
+    setObjectName("settings");
+    m_tabs = new Segments({tr("Schreiben"), tr("Aussehen"), tr("Ablage"), tr("Hilfe")});
+    body()->addWidget(m_tabs);
+    m_stack = new QStackedWidget;
+    body()->addWidget(m_stack, 1);
+    m_stack->addWidget(page([=, this](QVBoxLayout *v) { writing(v, t); }));
+    m_stack->addWidget(page([=, this](QVBoxLayout *v) { look(v); }));
+    m_stack->addWidget(page([=, this](QVBoxLayout *v) { storage(v, sync); }));
+    m_stack->addWidget(page([=, this](QVBoxLayout *v) { help(v); }));
+    connect(m_tabs, &Segments::changed, m_stack, &QStackedWidget::setCurrentIndex);
+    showPage(start);
+}
+
+void Settings::showPage(Page p)
+{
+    m_tabs->setValue(p);
+    m_stack->setCurrentIndex(p);
+}
+
+QWidget *Settings::page(const std::function<void(QVBoxLayout *)> &fill)
+{
+    auto *a = new QScrollArea;
+    a->setFrameShape(QFrame::NoFrame);
+    a->setWidgetResizable(true);
+    a->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    a->viewport()->setAutoFillBackground(false);
+    auto *w = new QWidget;
+    w->setObjectName("clear");
+    auto *v = new QVBoxLayout(w);
+    v->setContentsMargins(0, 6, 10, 6);
+    v->setSpacing(10);
+    fill(v);
+    v->addStretch(1);
+    a->setWidget(w);
+    w->setAutoFillBackground(false);
+    Flick::on(a);
+    return a;
+}
+
+void Settings::writing(QVBoxLayout *v, ToolState *t)
+{
+    const auto sw = [&](const QString &text, const QString &sub, bool on, const std::function<void(bool)> &f) {
+        auto *s = new SwitchRow(text, sub, on);
+        connect(s, &QAbstractButton::toggled, this, f);
+        v->addWidget(s);
+    };
+    v->addWidget(heading(tr("Stifttaste gedrückt halten")));
+    static const Tool barrel[] = {Tool::Eraser, Tool::Select, Tool::Hand, Tool::TextMark};
+    auto *b = new Segments({tr("Radieren"), tr("Auswählen"), tr("Schieben"), tr("Markieren")}, std::max<int>(0, int(std::find(barrel, barrel + 4, t->barrelTool) - barrel) % 4));
+    connect(b, &Segments::changed, this, [t](int i) { t->barrelTool = barrel[i]; t->changed(); });
+    v->addWidget(b);
+    auto *smooth = new ValueSlider(tr("Glättung der Handschrift"), 0, 85, " %", 0, false);
+    smooth->setValue(t->smoothing * 100);
+    connect(smooth, &ValueSlider::changed, this, [t](double x) { t->smoothing = x / 100; t->changed(); });
+    v->addWidget(smooth);
+    // 0,4 = leichter Druck genügt ... 2,5 = man muss fest aufdrücken
+    auto *press = new ValueSlider(tr("Nötiger Druck (links leicht, rechts fest)"), 0.4, 2.5, "", 1, true);
+    press->setValue(t->pressureGamma);
+    connect(press, &ValueSlider::changed, this, [t](double x) { t->pressureGamma = x; t->changed(); });
+    v->addWidget(press);
+    sw(tr("Formen begradigen"), tr("Am Ende eines Strichs kurz stillhalten macht daraus eine saubere Form."), t->holdToShape, [t](bool on) { t->holdToShape = on; t->changed(); });
+    sw(tr("Mit dem Finger zeichnen"), tr("Sonst rollt ein Finger das Papier und nur der Stift schreibt."), t->fingerDraws, [t](bool on) { t->fingerDraws = on; t->changed(); });
+    sw(tr("Bildschirmtastatur"), tr("Erscheint, wenn du ein Textfeld mit Stift oder Finger antippst."), Keyboard::enabled(), [](bool on) { Keyboard::setEnabled(on); });
+}
+
+void Settings::look(QVBoxLayout *v)
+{
+    auto *mode = new Segments({tr("Hell"), tr("Dunkel")}, theme::dark());
+    mode->setIcons({"sun", "moon"});
+    connect(mode, &Segments::changed, this, [this](int i) {
+        theme::setDark(i == 1);
+        emit themeChanged();
+    });
+    v->addWidget(mode);
+    v->addWidget(heading(tr("Akzentfarbe")));
+    auto *row = new QHBoxLayout;
+    row->setSpacing(4);
+    auto *g = new TileGroup(this);
+    for (int i = 0; i < theme::accents().size(); ++i) {
+        auto *b = new Tile(theme::accents()[i].name, {84, 78}, [i](QPainter &p, const QRectF &r, bool) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(theme::dark() ? theme::accents()[i].dark : theme::accents()[i].light);
+            p.drawEllipse(r.center(), 16, 16);
+        });
+        g->add(b, i);
+        row->addWidget(b, 1);
+    }
+    g->select(theme::accent());
+    connect(g, &TileGroup::picked, this, [this](int i) {
+        theme::setAccent(i);
+        emit themeChanged();
+    });
+    v->addLayout(row);
+    v->addWidget(heading(tr("Werkzeugleiste")));
+    auto *edge = new Segments({tr("Oben"), tr("Unten"), tr("Links"), tr("Rechts")}, QSettings().value("dock/edge", 0).toInt() & 3);
+    edge->setIcons({"docktop", "dockbottom", "dockleft", "dockright"});
+    connect(edge, &Segments::changed, this, &Settings::dockEdge);
+    v->addWidget(edge);
+    const auto sw = [&](const QString &text, const QString &sub, bool on, const std::function<void(bool)> &f) {
+        auto *s = new SwitchRow(text, sub, on);
+        connect(s, &QAbstractButton::toggled, this, f);
+        v->addWidget(s);
+    };
+    sw(tr("Werkzeuge beschriften"), tr("Zeigt die Namen unter den Symbolen."), Dock::captions(), [this](bool on) { emit captions(on); });
+    sw(tr("Schnellkreis"), tr("Der runde Knopf auf dem Papier mit Stiften und Aktionen."), QSettings().value("wheel/visible", true).toBool(), [this](bool on) {
+        QSettings().setValue("wheel/visible", on);
+        emit wheelVisible(on);
+    });
+    sw(tr("Bewegungen"), tr("Menüs und Karten gleiten herein."), QSettings().value("animations", true).toBool(), [](bool on) { QSettings().setValue("animations", on); });
+}
+
+void Settings::storage(QVBoxLayout *v, SyncService *sync)
+{
+    v->addWidget(heading(tr("Ordner für eigene Notizen")));
+    auto *lib = new TextButton(shortPath(paths::library()), TextButton::Tonal, "folder");
+    lib->setLeft(true);
+    v->addWidget(lib);
+    connect(lib, &QAbstractButton::clicked, this, [=, this] {
+        FilePicker::choose(this, FilePicker::Folder, tr("Ordner für eigene Notizen"), paths::library(), [=, this](const QString &d) {
+            paths::setLibrary(d);
+            lib->setText(shortPath(d));
+            sync->reload();
+            emit libraryChanged();
+        });
+    });
+
+    const SyncConfig cfg = SyncConfig::load();
+    const QString drive = findPCloudDrive();
+    v->addWidget(heading(tr("Abgleich mit pCloud")));
+    auto *mode = new Segments({tr("Aus"), tr("pCloud Drive"), tr("Direkt anmelden")}, int(cfg.mode));
+    v->addWidget(mode);
+
+    auto *off = dimLabel(tr("Deine Notizen bleiben nur auf diesem Gerät. PDFs aus pCloud Drive kannst du trotzdem direkt öffnen."));
+    v->addWidget(off);
+    // Ordner
+    auto *fw = new QWidget;
+    auto *fl = new QVBoxLayout(fw);
+    fl->setContentsMargins(0, 0, 0, 0);
+    const auto folder = std::make_shared<QString>(cfg.folder.isEmpty() && !drive.isEmpty() ? drive + "/Notizblatt" : cfg.folder);
+    auto *fb = new TextButton(folder->isEmpty() ? tr("Ordner wählen") : shortPath(*folder), TextButton::Tonal, "cloud");
+    fb->setLeft(true);
+    fl->addWidget(fb);
+    fl->addWidget(dimLabel(drive.isEmpty() ? tr("pCloud Drive wurde nicht gefunden. Ist das pCloud-Programm gestartet?")
+                                           : tr("Alle PDFs im Notizordner werden in diesem Ordner gespiegelt, in beide Richtungen.")));
+    v->addWidget(fw);
+    // rclone
+    auto *rw = new QWidget;
+    auto *rl = new QVBoxLayout(rw);
+    rl->setContentsMargins(0, 0, 0, 0);
+    auto *rr = new QHBoxLayout;
+    auto *remote = new QLineEdit(cfg.remote.isEmpty() ? "Notizblatt" : cfg.remote.section(':', 1));
+    remote->setPlaceholderText(tr("Ordner in deiner pCloud"));
+    auto *login = new TextButton(tr("Bei pCloud anmelden"), TextButton::Primary);
+    rr->addWidget(remote, 1);
+    rr->addWidget(login);
+    rl->addLayout(rr);
+    auto *info = dimLabel(QStandardPaths::findExecutable("rclone").isEmpty()
+                              ? tr("Dafür wird das Paket „rclone“ gebraucht: sudo apt install rclone")
+                              : tr("Beim Anmelden öffnet sich dein Browser. Notizblatt sieht dein Passwort nicht."));
+    rl->addWidget(info);
+    v->addWidget(rw);
+    auto *sw = new QWidget;
+    auto *row = new QHBoxLayout(sw);
+    row->setContentsMargins(0, 0, 0, 0);
+    auto *state = dimLabel(sync->message());
+    auto *now = new TextButton(tr("Jetzt abgleichen"), TextButton::Tonal, "sync");
+    row->addWidget(state, 1);
+    row->addWidget(now);
+    v->addWidget(sw);
+    v->addWidget(dimLabel(tr("Wird eine Datei an zwei Stellen geändert, bleiben beide Fassungen erhalten. Gelöschtes landet im Ordner „Papierkorb“.")));
+    const auto show = [=](int m) {
+        sw->setVisible(m != SyncConfig::Off);
+        off->setVisible(m == SyncConfig::Off);
+        fw->setVisible(m == SyncConfig::Folder);
+        rw->setVisible(m == SyncConfig::Rclone);
+    };
+    show(int(cfg.mode));
+    connect(sync, &SyncService::stateChanged, state, [=] { state->setText(sync->message()); });
+
+    const auto store = [=] {
+        SyncConfig c;
+        c.mode = SyncConfig::Mode(mode->value());
+        c.folder = *folder;
+        c.remote = "notizblatt-pcloud:" + remote->text().trimmed();
+        if (c.mode == SyncConfig::Folder && c.folder.isEmpty())
+            c.mode = SyncConfig::Off;
+        c.save();
+    };
+    const auto pickFolder = [=, this] {
+        FilePicker::choose(this, FilePicker::Folder, tr("pCloud-Ordner wählen"), QFileInfo(*folder).isDir() ? *folder : drive, [=](const QString &d) {
+            *folder = d;
+            fb->setText(shortPath(d));
+            store();
+            sync->reload();
+        });
+    };
+    connect(fb, &QAbstractButton::clicked, this, pickFolder);
+    connect(mode, &Segments::changed, this, [=](int i) {
+        show(i);
+        store();
+        // Beim direkten Weg erst nach der Anmeldung loslegen
+        if (i != SyncConfig::Rclone)
+            sync->reload();
+    });
+    connect(now, &QAbstractButton::clicked, this, [=] {
+        store();
+        sync->reload();
+    });
+    connect(remote, &QLineEdit::editingFinished, this, store);
+    connect(login, &QAbstractButton::clicked, this, [=, this] {
+        if (m_login)
+            return;
+        m_login = new QProcess(this);
+        login->setEnabled(false);
+        info->setText(tr("Warte auf die Anmeldung im Browser …"));
+        connect(m_login, &QProcess::finished, this, [=, this](int code) {
+            login->setEnabled(true);
+            m_login->deleteLater();
+            m_login = nullptr;
+            if (code == 0) {
+                info->setText(tr("Angemeldet."));
+                store();
+                sync->reload();
+            } else {
+                info->setText(tr("Anmeldung nicht abgeschlossen. Bitte noch einmal versuchen."));
+            }
+        });
+        connect(m_login, &QProcess::errorOccurred, this, [=, this](QProcess::ProcessError e) {
+            if (e == QProcess::FailedToStart) {
+                m_login->deleteLater();
+                m_login = nullptr;
+                login->setEnabled(true);
+                info->setText(tr("rclone fehlt. Installieren mit: sudo apt install rclone"));
+            }
+        });
+        // rclone öffnet den Browser selbst und legt den Zugang in seiner eigenen Konfiguration ab
+        m_login->start("rclone", {"config", "create", "notizblatt-pcloud", "pcloud"});
+    });
+}
+
+void Settings::help(QVBoxLayout *v)
+{
+    v->setSpacing(4);
+    const struct { const char *icon; QString title, sub; } rows[] = {
+        {"pen", tr("Der Stift schreibt"), tr("Das hintere Ende radiert, die Taste am Stift schaltet kurz auf ein anderes Werkzeug.")},
+        {"finger", tr("Ein Finger rollt das Papier"), tr("Zwei Finger vergrößern und verkleinern. Doppelt tippen passt die Seitenbreite an.")},
+        {"undo", tr("Mit zwei Fingern tippen: rückgängig"), tr("Mit drei Fingern: wiederholen.")},
+        {"clock", tr("Halten statt Rechtsklick"), tr("Auf dem Papier, auf Dateien, Tabs und Seiten öffnet langes Drücken weitere Aktionen. Auf Knöpfen zeigt es den Namen.")},
+        {"palette", tr("Zweimal antippen stellt ein"), tr("Ein gewählter Stift oder ein gewähltes Werkzeug öffnet beim nächsten Antippen seine Einstellungen.")},
+        {"dotsgrip", tr("Leiste verschieben"), tr("Am Griff an einen anderen Rand ziehen. Stifte lassen sich halten und umsortieren.")},
+        {"wheel", tr("Schnellkreis"), tr("Ziehen verschiebt ihn, antippen klappt ihn auf, eine Aktion darin gedrückt halten tauscht sie aus.")},
+        {"shapes", tr("Saubere Formen"), tr("Kreis, Linie oder Rechteck zeichnen und am Ende kurz stillhalten.")},
+        {"grid", tr("Seiten sortieren"), tr("In der Seitenleiste oder Übersicht eine Seite halten und an ihren neuen Platz ziehen.")},
+    };
+    for (const auto &r : rows)
+        v->addWidget(new InfoRow(r.icon, r.title, r.sub));
+    auto *about = dimLabel(tr("Notizblatt %1. Symbole: Lucide (ISC-Lizenz). PDF: MuPDF (AGPL).").arg(NB_VERSION));
+    about->setContentsMargins(4, 12, 0, 0);
+    v->addWidget(about);
+}

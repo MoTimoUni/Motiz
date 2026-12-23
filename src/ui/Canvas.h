@@ -35,13 +35,16 @@ public:
     void zoomBy(double factor);
     void fitWidth();
     void fitPage();
+    bool fitted() const { return m_fit; }
     int currentPage() const { return m_curPage; }
     int visiblePageCount() const;
     void goToPage(int i, double yPt = -1);
     void ensureVisible(int page, const QRectF &r);
+    // Randstreifen unter schwebenden Leisten: das Papier läuft darunter durch, hält aber nicht dort an
+    void setInsets(const QMargins &m);
+    QMargins insets() const { return m_in; }
     void setTwoColumns(bool on);
     bool twoColumns() const { return m_cols == 2; }
-    void setDark(bool on);
     QPointF mapFromPage(int page, const QPointF &pt) const { return toDev(page, pt) / dpr(); }
 
     // --- Auswahl
@@ -82,7 +85,7 @@ signals:
     void currentPageChanged(int page);
     void selectionChanged();
     void addPageRequested();
-    void contextMenuRequested(const QPoint &pos);
+    void contextMenuRequested(const QPoint &pos);  // Rechtsklick oder langes Drücken
     void textCopied(const QString &text);
     void message(const QString &text);
 
@@ -130,6 +133,10 @@ private:
     void updateCurrentPage();
     void settleZoom();
     double fitScale(bool wholePage) const;
+    QRectF freeDev() const;                            // Fenster ohne die Randstreifen
+    void longPress();
+    void revealEditor();                               // Eingabe über der Bildschirmtastatur halten
+    void textAt(int page, const QPointF &pt);          // Textwerkzeug: Text, Zelle oder neues Feld bearbeiten
     void updateDev(const QRectF &dev);
     PagePtr shownPage(int i) const;                    // ohne die gerade angehobenen Objekte
 
@@ -196,8 +203,9 @@ private:
     QSizeF m_docSize;
     QRectF m_addRect;          // "+ Seite" am Ende
     int m_cols = 1, m_curPage = 0;
-    bool m_dark = false, m_fit = true;
-    QTimer m_settle, m_fling, m_hoverEnd;
+    bool m_fit = true, m_tapEnds = false;
+    QMargins m_in;
+    QTimer m_settle, m_fling, m_hoverEnd, m_long;
     QPointF m_vel;
     QElapsedTimer m_flingClock;
 

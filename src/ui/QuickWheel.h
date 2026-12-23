@@ -4,6 +4,9 @@
 
 #include "core/ToolState.h"
 
+#include <QElapsedTimer>
+#include <QHash>
+#include <QPixmap>
 #include <QTimer>
 #include <QWidget>
 
@@ -21,6 +24,7 @@ public:
     void setExpanded(bool on);
     void setUndoState(bool canUndo, bool canRedo);
     void keepInside();          // nach Größenänderung des Fensters
+    void setAvoid(const QVector<QRect> &bars); // Leisten, die der zugeklappte Kreis nicht verdeckt
 
     // Für Tests: Mittelpunkte der Felder in Widget-Koordinaten
     QPointF actionPos(int slot) const;
@@ -55,8 +59,11 @@ private:
     ToolState *m_t;
     bool m_open = false, m_undo = false, m_redo = false;
     QStringList m_slots;
+    QVector<QRect> m_avoid;
     Hit m_press;
     QPointF m_pressPos, m_grab;
     bool m_moved = false, m_long = false;
     QTimer m_hold;
+    QElapsedTimer m_opened;               // gegen Doppeltippen
+    QHash<int, QPixmap> m_chips;
 };

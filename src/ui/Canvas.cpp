@@ -1,5 +1,6 @@
 #include "Canvas.h"
 
+#include "Theme.h"
 #include "pdf/PdfSource.h"
 
 #include <QApplication>
@@ -49,6 +50,9 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
     m_hold.setSingleShot(true);
     m_hold.setInterval(600);
     connect(&m_hold, &QTimer::timeout, this, &Canvas::holdElapsed);
+    m_long.setSingleShot(true);
+    m_long.setInterval(520);
+    connect(&m_long, &QTimer::timeout, this, &Canvas::longPress);
     m_hoverEnd.setSingleShot(true);
     connect(&m_hoverEnd, &QTimer::timeout, this, &Canvas::penLeft);
     connect(&m_tiles, &TileRenderer::ready, this, [this] {
@@ -102,7 +106,7 @@ void Canvas::setDocument(Document *doc)
     relayout();
     if (m_fit)
         fitWidth();
-    m_off = QPointF(m_off.x(), 0);
+    m_off = QPointF(m_off.x(), -1e9);
     clampOffset();
     settleZoom();
     updateCurrentPage();
@@ -145,17 +149,23 @@ void Canvas::relayout()
         }
         y += rh + kGap;
     }
-    m_addRect = QRectF(w / 2 - 90, y + 6, 180, 34);
+    m_addRect = QRectF(w / 2 - 100, y + 6, 200, 40);
     m_docSize = QSizeF(w, y + kAddArea);
 }
 
 void Canvas::clampOffset()
 {
     const QSizeF v = devSize(), d = m_docSize * m_scale;
-    auto axis = [](double off, double view, double doc) {
-        return doc <= view ? (doc - view) / 2 : std::clamp(off, 0.0, doc - view);
+    const double k = dpr();
+    // a und b: Randstreifen vorn und hinten
+    const auto axis = [](double off, double view, double doc, double a, double b, bool center) {
+        const double free = view - a - b;
+        if (doc <= free)
+            return center ? (doc - free) / 2 - a : -a;
+        return std::clamp(off, -a, doc - view + b);
     };
-    m_off = QPointF(axis(m_off.x(), v.width(), d.width()), d.height() <= v.height() ? 0 : axis(m_off.y(), v.height(), d.height()));
+    m_off = QPointF(axis(m_off.x(), v.width(), d.width(), m_in.left() * k, m_in.right() * k, true),
+                    axis(m_off.y(), v.height(), d.height(), m_in.top() * k, m_in.bottom() * k, false));
 }
 
 QPoint Canvas::originDev(int i) const
@@ -205,9 +215,34 @@ void Canvas::updateDev(const QRectF &dev)
     update(QRectF(dev.x() / k, dev.y() / k, dev.width() / k, dev.height() / k).toAlignedRect().adjusted(-1, -1, 1, 1));
 }
 
+QRectF Canvas::freeDev() const
+{
+    const double k = dpr();
+    return QRectF(QPointF(0, 0), devSize()).adjusted(m_in.left() * k, m_in.top() * k, -m_in.right() * k, -m_in.bottom() * k);
+}
+
+void Canvas::setInsets(const QMargins &m)
+{
+    if (m == m_in)
+        return;
+    const bool top = m_off.y() <= -m_in.top() * dpr() + 1; // ganz oben bleibt ganz oben
+    m_in = m;
+    if (top)
+        m_off.setY(-1e9);
+    if (m_fit)
+        fitWidth();
+    else
+        clampOffset();
+    requestTiles();
+    placeEditor();
+    revealEditor();
+    update();
+    emit viewChanged();
+}
+
 double Canvas::zoomPercent() const { return m_scale / dpr() / (96.0 / 72.0) * 100; }
-void Canvas::setZoomPercent(double p) { setScale(p / 100 * 96 / 72 * dpr(), QPointF(devSize().width() / 2, devSize().height() / 2)); }
-void Canvas::zoomBy(double f) { setScale(m_scale * f, QPointF(devSize().width() / 2, devSize().height() / 2)); }
+void Canvas::setZoomPercent(double p) { setScale(p / 100 * 96 / 72 * dpr(), freeDev().center()); }
+void Canvas::zoomBy(double f) { setScale(m_scale * f, freeDev().center()); }
 
 void Canvas::setScale(double s, const QPointF &anchor)
 {
@@ -243,7 +278,7 @@ double Canvas::fitScale(bool whole) const
 {
     if (!m_doc || m_rects.isEmpty())
         return m_scale;
-    const QSizeF v = devSize();
+    const QSizeF v = freeDev().size();
     const QRectF r = m_rects[std::clamp<int>(m_curPage, 0, m_rects.size() - 1)];
     const double w = m_cols == 2 ? m_docSize.width() : r.width() + 2 * kMargin;
     double s = v.width() / w;
@@ -257,10 +292,10 @@ void Canvas::fitWidth()
     const int page = m_curPage;
     if (!m_doc || m_rects.isEmpty())
         return;
-    setScale(fitScale(false), QPointF(devSize().width() / 2, 0));
+    setScale(fitScale(false), QPointF(freeDev().center().x(), freeDev().top()));
     // Seite (nicht das Dokument) mittig stellen, wichtig bei unterschiedlich breiten Seiten
     if (page < m_rects.size())
-        m_off.setX(m_rects[page].center().x() * m_scale - devSize().width() / 2);
+        m_off.setX(m_rects[page].center().x() * m_scale - freeDev().center().x());
     clampOffset();
     m_fit = true;
     settleZoom();
@@ -272,9 +307,8 @@ void Canvas::fitPage()
     if (!m_doc || m_rects.isEmpty())
         return;
     const int page = m_curPage;
-    setScale(fitScale(true), QPointF(devSize().width() / 2, 0));
-    m_off = QPointF(m_rects[page].center().x() * m_scale - devSize().width() / 2,
-                    m_rects[page].center().y() * m_scale - devSize().height() / 2);
+    setScale(fitScale(true), QPointF(freeDev().center().x(), 0));
+    m_off = m_rects[page].center() * m_scale - freeDev().center();
     clampOffset();
     settleZoom();
     updateCurrentPage();
@@ -316,8 +350,8 @@ void Canvas::goToPage(int i, double y)
         return;
     m_fling.stop();
     const double top = m_rects[i].top() + (y >= 0 ? y - m_doc->page(i).rect().top() - 20 : -kMargin / 2);
-    m_off = QPointF(m_docSize.width() * m_scale <= devSize().width() ? m_off.x() : m_rects[i].center().x() * m_scale - devSize().width() / 2,
-                    top * m_scale);
+    const QRectF f = freeDev();
+    m_off = QPointF(m_docSize.width() * m_scale <= f.width() ? m_off.x() : m_rects[i].center().x() * m_scale - f.center().x(), top * m_scale - f.top());
     clampOffset();
     m_curPage = i;
     updateCurrentPage();
@@ -330,7 +364,7 @@ void Canvas::goToPage(int i, double y)
 void Canvas::ensureVisible(int page, const QRectF &r)
 {
     const QRectF d = toDev(page, r);
-    const QRectF v = QRectF(QPointF(0, 0), devSize()).adjusted(30, 60, -30, -60);
+    const QRectF v = freeDev().adjusted(30, 60, -30, -60);
     if (v.contains(d))
         return;
     scrollBy(d.center() - v.center());
@@ -375,12 +409,6 @@ void Canvas::setTwoColumns(bool on)
     relayout();
     fitWidth();
     goToPage(page);
-}
-
-void Canvas::setDark(bool on)
-{
-    m_dark = on;
-    update();
 }
 
 void Canvas::resizeEvent(QResizeEvent *)
@@ -513,18 +541,20 @@ void Canvas::paintEvent(QPaintEvent *e)
     p.scale(1 / k, 1 / k);
     const QRect b = e->rect();
     const QRect clip(qFloor(b.x() * k), qFloor(b.y() * k), qCeil(b.width() * k) + 1, qCeil(b.height() * k) + 1);
-    const QColor bg = m_dark ? QColor(0x1E, 0x20, 0x24) : QColor(0xE4, 0xE7, 0xEB);
-    p.fillRect(clip, bg);
+    const theme::Colors &col = theme::colors();
+    p.fillRect(clip, col.canvas);
     if (!m_doc)
         return;
     for (int i = 0; i < m_rects.size(); ++i) {
         const QRect r = pageDev(i);
-        const QRect outer = r.adjusted(-3, -3, 4, 5);
-        if (!outer.intersects(clip))
+        const int m = qCeil(theme::shadowMargin(1) * k);
+        if (!r.adjusted(-m, -m, m, m).intersects(clip))
             continue;
-        const QColor sh = m_dark ? QColor(0, 0, 0, 60) : QColor(30, 40, 60, 28);
-        p.fillRect(r.adjusted(-1, -1, 1, 1), sh);
-        p.fillRect(r.adjusted(0, 0, 2, 3), sh);
+        if (!r.contains(clip)) { // mitten auf der Seite ist vom Schatten nichts zu sehen
+            p.scale(k, k);
+            theme::shadow(p, QRectF(r.x() / k, r.y() / k, r.width() / k, r.height() / k), 2, 1);
+            p.scale(1 / k, 1 / k);
+        }
         paintPage(p, i, clip);
     }
 
@@ -532,14 +562,13 @@ void Canvas::paintEvent(QPaintEvent *e)
     const QRectF add((m_addRect.topLeft() * m_scale - m_off), m_addRect.size() * m_scale);
     if (add.intersects(clip)) {
         p.setRenderHint(QPainter::Antialiasing);
-        const QColor fg = m_dark ? QColor(0xB8, 0xBE, 0xC8) : QColor(0x55, 0x60, 0x70);
-        p.setPen(QPen(fg, 1.2 * k, Qt::DashLine));
-        p.setBrush(m_dark ? QColor(255, 255, 255, 14) : QColor(255, 255, 255, 120));
-        p.drawRoundedRect(add, 8 * k, 8 * k);
-        QFont f = font();
-        f.setPixelSize(std::clamp(qRound(add.height() * 0.42), 8, qRound(17 * k)));
-        p.setFont(f);
-        p.drawText(add, Qt::AlignCenter, tr("+  Seite hinzufügen"));
+        const double r = std::min(add.height() / 2, 24 * k);
+        p.setPen(Qt::NoPen);
+        p.setBrush(col.panel);
+        p.drawRoundedRect(add, r, r);
+        p.setPen(col.accent);
+        p.setFont(theme::font(std::clamp(qRound(add.height() * 0.36), 8, qRound(17 * k)), 650));
+        p.drawText(add, Qt::AlignCenter, tr("+  Neue Seite"));
     }
 
     // Live-Strich
@@ -569,10 +598,10 @@ void Canvas::paintEvent(QPaintEvent *e)
     }
 
     // Lasso / Ausschnitt
-    const QColor accent(0x2F, 0x7C, 0xF6);
+    const QColor accent = theme::accents()[theme::accent()].light; // auf Papier immer der kräftige Ton
     if ((m_action == Action::Lasso || m_action == Action::SnipDrag) && m_lasso.size() > 1) {
-        p.setPen(QPen(accent, 1.6 * k, Qt::DashLine));
-        p.setBrush(QColor(47, 124, 246, 26));
+        p.setPen(QPen(accent, 2 * k, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 26));
         if (m_action == Action::SnipDrag || m_tools->selectRect)
             p.drawRect(QRectF(m_lasso.first(), m_lasso.last()).normalized());
         else
@@ -932,7 +961,7 @@ QVector<QPair<int, QPointF>> Canvas::handles() const
     }
     const QPointF top = (c[0] + c[1]) / 2, mid = (c[0] + c[2]) / 2;
     const QPointF up = dist(top, mid) > 0.1 ? (top - mid) / dist(top, mid) : QPointF(0, -1);
-    h << qMakePair(int(HRotate), top + up * 30 * dpr());
+    h << qMakePair(int(HRotate), top + up * 36 * dpr());
     return h;
 }
 
@@ -952,7 +981,7 @@ void Canvas::paintSelection(QPainter &p)
     if (page < 0 || m_sel.items.isEmpty())
         return;
     const double k = dpr();
-    const QColor accent(0x2F, 0x7C, 0xF6);
+    const QColor accent = theme::accents()[theme::accent()].light;
     if (m_lifted) {
         p.save();
         if (!m_changed.isEmpty() || m_selImage.isNull()) {
@@ -971,7 +1000,7 @@ void Canvas::paintSelection(QPainter &p)
         p.setOpacity(0.5);
     p.setBrush(Qt::NoBrush);
     if (!singleLine()) {
-        p.setPen(QPen(accent, 1.3 * k, singleBox() ? Qt::SolidLine : Qt::DashLine));
+        p.setPen(QPen(accent, 1.8 * k, singleBox() ? Qt::SolidLine : Qt::DashLine));
         p.drawPolygon(pageToDev(page).map(selectionOutline()));
     }
     if (m_action == Action::Move) {
@@ -982,14 +1011,16 @@ void Canvas::paintSelection(QPainter &p)
     for (const auto &h : hs) {
         if (h.first == HRotate && hs.size() > 4) {
             const QPolygonF o = pageToDev(page).map(selectionOutline());
-            p.setPen(QPen(accent, 1.2 * k));
+            p.setPen(QPen(accent, 1.8 * k));
             p.drawLine((o[0] + o[1]) / 2, h.second);
         }
         const bool side = h.first >= HTop && h.first <= HLeft;
-        const double r = (h.first == HRotate ? 7 : side ? 4.5 : 6) * k;
-        p.setPen(QPen(accent, 1.6 * k));
-        p.setBrush(h.first == HRotate ? accent.lighter(170) : QColor(Qt::white));
+        const double r = (h.first == HRotate ? 10 : side ? 6 : 8.5) * k;
+        p.setPen(QPen(accent, 2.4 * k));
+        p.setBrush(h.first == HRotate ? accent : QColor(Qt::white));
         p.drawEllipse(h.second, r, r);
+        if (h.first == HRotate)
+            p.drawPixmap(QRectF(h.second.x() - 6.5 * k, h.second.y() - 6.5 * k, 13 * k, 13 * k), theme::pixmap("rotate", 13, Qt::white, k), QRectF(0, 0, qRound(13 * k), qRound(13 * k)));
     }
     // Spalten- und Zeilengriffe bei Tabellen
     if (singleBox() && m_sel.items[0]->type == ItemType::Table && m_action == Action::None) {
@@ -1001,13 +1032,13 @@ void Canvas::paintSelection(QPainter &p)
         for (int i = 0; i + 1 < t.cols.size(); ++i) {
             c += t.cols[i];
             const QPointF q = x.map(QPointF(t.rect.x() + c * t.rect.width(), t.rect.top()));
-            p.drawRoundedRect(QRectF(q.x() - 3 * k, q.y() - 9 * k, 6 * k, 14 * k), 3 * k, 3 * k);
+            p.drawRoundedRect(QRectF(q.x() - 4 * k, q.y() - 13 * k, 8 * k, 20 * k), 4 * k, 4 * k);
         }
         c = 0;
         for (int i = 0; i + 1 < t.rows.size(); ++i) {
             c += t.rows[i];
             const QPointF q = x.map(QPointF(t.rect.left(), t.rect.y() + c * t.rect.height()));
-            p.drawRoundedRect(QRectF(q.x() - 9 * k, q.y() - 3 * k, 14 * k, 6 * k), 3 * k, 3 * k);
+            p.drawRoundedRect(QRectF(q.x() - 13 * k, q.y() - 4 * k, 20 * k, 8 * k), 4 * k, 4 * k);
         }
     }
 }
@@ -1304,7 +1335,15 @@ void Canvas::endTransform(const Input &in)
         m_action = Action::None;
         m_tiles.updateItems(shownPage(from), dirty, m_tileScale);
         update();
-        // Tippen ohne Ziehen: im Objekt zum darunterliegenden Text/zur Zelle wechseln macht der Doppelklick
+        // Antippen eines schon ausgewählten Textes oder einer Tabelle öffnet die Eingabe (die Maus nimmt den Doppelklick)
+        const ItemPtr one = old.size() == 1 ? old.first() : nullptr;
+        if (a == Action::Move && in.src != Src::Mouse && one && dist(m_start.pos, in.pos) < 8 * dpr() && (one->type == ItemType::Text || one->type == ItemType::Table)) {
+            const QPointF pt = toPage(from, in.pos);
+            if (one->type == ItemType::Text)
+                editText(from, pt, one);
+            else
+                editCell(from, one, tableCellAt(*one, pt));
+        }
         emit selectionChanged();
         return;
     }
@@ -1476,7 +1515,7 @@ void Canvas::paste()
             b = b.united(it->bounds);
         const int page = m_curPage;
         // An dieselbe Stelle, falls sie sichtbar ist, sonst in die Mitte
-        const QRectF view(toPage(page, {0, 0}), toPage(page, QPointF(devSize().width(), devSize().height())));
+        const QRectF view(toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight()));
         const QRectF vis = view & m_doc->page(page).rect();
         const QPointF target = vis.contains(b.center() + QPointF(14, 14)) ? b.center() + QPointF(14, 14) : vis.center();
         const ItemList n = cloned(clip().items, target - b.center());
@@ -1507,7 +1546,7 @@ void Canvas::placeItem(Item it, QSizeF size)
     if (!m_doc)
         return;
     const int page = m_curPage;
-    const QRectF view(toPage(page, {0, 0}), toPage(page, QPointF(devSize().width(), devSize().height())));
+    const QRectF view(toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight()));
     const QRectF pr = m_doc->page(page).rect(), vis = view & pr;
     const double s = std::min({1.0, vis.width() * 0.8 / size.width(), pr.height() * 0.8 / size.height()});
     if (it.type != ItemType::Text)
@@ -1595,11 +1634,26 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
     ed->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->installEventFilter(this);
-    connect(ed, &QTextEdit::textChanged, this, &Canvas::placeEditor);
+    connect(ed, &QTextEdit::textChanged, this, [this] {
+        placeEditor();
+        revealEditor();
+    });
     placeEditor();
     ed->show();
     ed->setFocus();
     ed->moveCursor(QTextCursor::End);
+    revealEditor();
+}
+
+void Canvas::textAt(int page, const QPointF &pt)
+{
+    const ItemPtr hit = itemAt(page, pt, 6);
+    if (hit && hit->type == ItemType::Text)
+        editText(page, pt, hit);
+    else if (hit && hit->type == ItemType::Table)
+        editCell(page, hit, tableCellAt(*hit, pt));
+    else
+        editText(page, pt, nullptr);
 }
 
 void Canvas::editCell(int page, const ItemPtr &table, int cell)
@@ -1622,6 +1676,7 @@ void Canvas::editCell(int page, const ItemPtr &table, int cell)
     ed->show();
     ed->setFocus();
     ed->selectAll();
+    revealEditor();
 }
 
 void Canvas::placeEditor()
@@ -1654,9 +1709,23 @@ void Canvas::placeEditor()
         m_editor->setFont(f);
         m_editor->document()->setDocumentMargin(pad);
         const QColor col = m_editStyle.color;
-        m_editor->setStyleSheet(QStringLiteral("QTextEdit{background:rgba(255,255,255,235);color:%1;border:1px solid #2F7CF6;font-size:%2px;padding:0;}")
-                                    .arg(col.name()).arg(f.pixelSize()));
+        m_editor->setStyleSheet(QStringLiteral("QTextEdit{background:rgba(255,255,255,240);color:%1;border:2px solid %3;border-radius:3px;font-size:%2px;font-family:\"%4\";padding:0;}")
+                                    .arg(col.name()).arg(f.pixelSize()).arg(theme::accents()[theme::accent()].light.name(), f.family()));
     }
+}
+
+void Canvas::revealEditor()
+{
+    if (!m_editor)
+        return;
+    const QRectF f = freeDev().adjusted(0, 12 * dpr(), 0, -12 * dpr());
+    const QRect g = m_editor->geometry(), c = m_editor->cursorRect().translated(g.topLeft());
+    // ganz zeigen, wenn es passt, sonst wenigstens die Schreibmarke
+    const double top = (g.height() * dpr() <= f.height() ? g.top() : c.top()) * dpr(), bottom = (g.height() * dpr() <= f.height() ? g.bottom() : c.bottom()) * dpr();
+    if (bottom > f.bottom())
+        scrollBy({0, bottom - f.bottom()});
+    else if (top < f.top())
+        scrollBy({0, top - f.top()});
 }
 
 void Canvas::finishEditing()
@@ -1770,6 +1839,9 @@ void Canvas::press(const Input &in, Tool tool)
     }
     m_start = m_last = in;
     m_actionSrc = in.src;
+    // Langes Drücken: Finger überall, Stift nur beim Auswählen (sonst wird geschrieben)
+    if (in.src == Src::Finger || (in.src == Src::Pen && tool == Tool::Select))
+        m_long.start();
     const QRectF add((m_addRect.topLeft() * m_scale - m_off), m_addRect.size() * m_scale);
     if (add.contains(in.pos)) {
         emit addPageRequested();
@@ -1778,7 +1850,7 @@ void Canvas::press(const Input &in, Tool tool)
     const double k = dpr();
     // Griffe der Auswahl gehen immer vor
     if (hasSelection() && tool == Tool::Select) {
-        const double grab = (in.src == Src::Finger ? 22 : 13) * k;
+        const double grab = (in.src == Src::Finger ? 28 : 18) * k;
         int best = HNone;
         double bd = grab;
         for (const auto &h : handles())
@@ -1841,16 +1913,7 @@ void Canvas::press(const Input &in, Tool tool)
         m_liveOpacity = 1;
         m_liveMultiply = false;
         break;
-    case Tool::Text: {
-        const ItemPtr hit = itemAt(page, pt, 6);
-        if (hit && hit->type == ItemType::Text)
-            editText(page, pt, hit);
-        else if (hit && hit->type == ItemType::Table)
-            editCell(page, hit, tableCellAt(*hit, pt));
-        else
-            editText(page, pt, nullptr);
-        break;
-    }
+    case Tool::Text: textAt(page, pt); break;
     case Tool::TextMark: {
         const PageState &s = m_doc->page(page);
         m_text = s.src ? s.src->text(s.srcPage, s.rot) : nullptr;
@@ -1868,8 +1931,33 @@ void Canvas::press(const Input &in, Tool tool)
     }
 }
 
+void Canvas::longPress()
+{
+    if (!m_doc || (m_action != Action::Pan && m_action != Action::Lasso && m_action != Action::Move) || m_fingers.size() > 1 || dist(m_start.pos, m_last.pos) > 10 * dpr())
+        return;
+    const bool onSelection = m_action == Action::Move;
+    const Input at = m_last;
+    m_lasso.clear();
+    m_action = Action::None;
+    if (m_lifted)
+        lift(false);
+    m_touchBlocked = true; // das Loslassen gehört nicht mehr dazu
+    const int i = pageAt(at.pos, false);
+    if (!onSelection && i >= 0)
+        if (const ItemPtr it = itemAt(i, toPage(i, at.pos), 8 * dpr() / m_scale)) {
+            m_tools->setTool(Tool::Select);
+            select(i, {it});
+            return; // die Leiste an der Auswahl bietet alles Weitere
+        }
+    update();
+    emit selectionChanged();
+    emit contextMenuRequested((at.pos / dpr()).toPoint());
+}
+
 void Canvas::move(const Input &in)
 {
+    if (m_long.isActive() && dist(m_start.pos, in.pos) > 10 * dpr())
+        m_long.stop();
     switch (m_action) {
     case Action::Stroke:
         if (dist(in.pos, m_holdPos) > 4 * dpr()) {
@@ -1951,6 +2039,7 @@ void Canvas::release(const Input &in)
 {
     const Action a = m_action;
     const double k = dpr();
+    m_long.stop();
     switch (a) {
     case Action::Stroke:
         if (!m_recognized)
@@ -2049,6 +2138,7 @@ void Canvas::release(const Input &in)
 void Canvas::cancelAction()
 {
     m_hold.stop();
+    m_long.stop();
     const Action a = m_action;
     if (a == Action::None)
         return;
@@ -2303,6 +2393,7 @@ void Canvas::touch(QTouchEvent *e)
         const QPointF first = e->points().isEmpty() ? QPointF() : e->points().first().position() * dpr();
         const Input in{first, -1, Src::Finger, e->modifiers(), now};
         if (begin && m_fingers.size() == 1) {
+            m_tapEnds = m_editor; // Tippen neben ein offenes Textfeld schließt nur dieses
             // Mit dem Auswahlwerkzeug darf auch der Finger Objekte schieben
             const bool onSel = hasSelection() && selectionRect().adjusted(-24, -40, 24, 24).contains((first / dpr()).toPoint());
             press(in, draws ? m_tools->tool() : onSel ? Tool::Select : Tool::Hand);
@@ -2351,13 +2442,16 @@ void Canvas::touch(QTouchEvent *e)
                 } else {
                     m_tapClock.start();
                     m_tapPos = first;
-                    if (m_tools->tool() == Tool::Select && m_doc) {
+                    if (m_tools->tool() == Tool::Select && m_doc && !m_editor) {
                         const int i = pageAt(first, false);
                         const ItemPtr it = i >= 0 ? itemAt(i, toPage(i, first), 10 * dpr() / m_scale) : nullptr;
                         if (it)
                             select(i, {it});
                         else
                             clearSelection();
+                    } else if (m_tools->tool() == Tool::Text && m_doc && !m_editor && !m_tapEnds) {
+                        if (const int i = pageAt(first, false); i >= 0)
+                            textAt(i, toPage(i, first));
                     }
                 }
             }

@@ -1,9 +1,12 @@
 #pragma once
+#include "Bars.h"
 #include "Canvas.h"
 #include "Panels.h"
 #include "QuickWheel.h"
 #include "SelectionBar.h"
+#include "Settings.h"
 #include "Sidebar.h"
+#include "Stage.h"
 #include "StartPage.h"
 #include "core/Sync.h"
 
@@ -11,12 +14,8 @@
 #include <memory>
 
 class QHBoxLayout;
-class QLabel;
-class QSlider;
 class QStackedWidget;
-class QTabBar;
-class QToolButton;
-class QMenu;
+class Keyboard;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -56,17 +55,17 @@ private:
         Canvas::View view;
         int page = 0;
     };
-    QToolButton *button(const QString &icon, const QString &tip, const std::function<void()> &f, bool checkable = false);
-    QToolButton *toolButton(const QString &icon, const QString &tip, Tool t, PopupPanel *panel);
-    void buildTop(QHBoxLayout *l);
-    void buildTools(QHBoxLayout *l);
-    void buildBottom(QHBoxLayout *l);
+    IconButton *toolButton(const QString &icon, const QString &name, Tool t, PopupPanel *panel);
+    void buildHeader(QHBoxLayout *l);
+    void buildDock();
+    void buildPill();
     void buildShortcuts();
-    void rebuildPens();
+    void placeAll();                        // schwebende Teile und Randstreifen des Papiers
     void refreshTools();
     void refreshPageInfo();
     void refreshSaveState();
     void refreshTabs();
+    bool inDocument() const;
     void addTab(std::unique_ptr<Document> doc);
     void switchTo(int i);
     void closeTab(int i);
@@ -76,51 +75,63 @@ private:
     void openDialog();
     void addPages(const PageState &tpl, int count, int where);
     void quickAddPage(bool atEnd);
+    void removePages(const QVector<int> &pages);
+    void showPagePanel(QWidget *anchor);
     void extend(int side, double frac, const Template &t, int scope);
     void removeExtension(int scope);
     QVector<int> scopePages(int scope) const;
     void insertImageDialog();
     void insertPdfPages(const QString &file, int at);
+    void choosePdfPages(int at);
     void insertPdfObjectDialog();
+    void insertPdfObject(const std::shared_ptr<PdfSource> &src, int page);
     void insertTable(int rows, int cols);
     void flatten(bool all);
     void exportPdf(bool flat);
     void exportImages();
     void printDocument();
     void renameDialog();
-    void openSettings();
+    void openSettings(int page = 0);
+    void newMenu(QWidget *anchor);
+    void insertMenu();
+    void statusMenu();
     void mainMenu();
-    void pageMenu(const QPoint &global);
+    void tabMenu(int i, const QRect &part);
+    void pageMenu(QWidget *anchor);
     void contextMenu(const QPoint &pos);
-    void setDark(bool on);
     void toggleFullscreen();
+    void setFocusMode(bool on);             // nur Papier
+    void showOverview();
+    void toastUndo(const QString &text);
     QVector<int> targetPages() const;
-    QString askOpenPdf(const QString &title);
 
     ToolState *m_tools;
     SyncService *m_sync;
     std::vector<Tab> m_docs;
     int m_cur = -1;
 
-    QTabBar *m_tabs;
+    QWidget *m_header, *m_stage;
+    TabStrip *m_tabs;
     QStackedWidget *m_stack;
-    QWidget *m_stage, *m_toolbar, *m_bottom;
     Canvas *m_canvas;
     Sidebar *m_side;
     StartPage *m_start;
     QuickWheel *m_wheel;
     SelectionBar *m_selBar;
-    QLabel *m_save, *m_toast, *m_pageLabel;
-    QToolButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_cloud, *m_zoom, *m_addPage, *m_extendBtn, *m_menuBtn, *m_searchBtn;
-    QHBoxLayout *m_penRow;
-    QVector<QToolButton *> m_penButtons;
-    QHash<int, QToolButton *> m_toolButtons;
-    QSlider *m_slider;
-    QTimer m_toastTimer;
+    Dock *m_dock;
+    Surface *m_pill;
+    Overview *m_overview;
+    Toast *m_toast;
+    Keyboard *m_keys;
+    IconButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_status, *m_searchBtn, *m_focusBtn, *m_menuBtn, *m_insert, *m_leave;
+    TextButton *m_pageBtn, *m_zoomBtn;
+    QHash<int, IconButton *> m_toolButtons;
+    bool m_focus = false, m_wasFull = false;
 
     PenPanel *m_penPanel;
     PagePanel *m_pagePanel;
     ExtendPanel *m_extendPanel;
     TablePanel *m_tablePanel;
-    QPointer<QWidget> m_newAnchor;
+    JumpPanel *m_jump;
+    ZoomPanel *m_zoom;
 };

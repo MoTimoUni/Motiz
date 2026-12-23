@@ -40,7 +40,7 @@ class TestUiPen : public QObject {
         sys(u, map(b), btn & ~Qt::LeftButton, 0, eraser);
         QCoreApplication::processEvents();
     }
-    static QWidget *btn(Ui &u, const char *name) { return u.w->findChild<QToolButton *>(name); }
+    static QWidget *btn(Ui &u, const char *name) { return u.w->findChild<QWidget *>(name); }
 private slots:
     void initTestCase()
     {
@@ -152,13 +152,8 @@ private slots:
         // Seitenliste lässt sich mit dem Stift bedienen
         Ui u;
         QVERIFY(u.open(foreignPdf(6)));
-        QListView *list = nullptr;
-        for (QListView *l : u.w->findChild<Sidebar *>()->findChildren<QListView *>())
-            if (qobject_cast<PageModel *>(l->model()))
-                list = l;
-        QVERIFY(list);
-        const QRect r = list->visualRect(list->model()->index(1, 0));
-        tap(u, list->viewport(), r.center());
+        PageGrid *g = u.w->findChild<Sidebar *>()->grid();
+        tap(u, g, g->pageRect(1).center());
         QCOMPARE(u.c()->currentPage(), 1);
     }
 };

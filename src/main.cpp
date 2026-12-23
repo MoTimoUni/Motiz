@@ -68,9 +68,8 @@ int main(int argc, char **argv)
     server.setSocketOptions(QLocalServer::UserAccessOption);
     server.listen(name);
 
-    theme::setDark(QSettings().value("dark", false).toBool());
+    theme::load();
     MainWindow w;
-    w.canvas()->setDark(theme::dark());
     QObject::connect(&server, &QLocalServer::newConnection, &w, [&] {
         QLocalSocket *s = server.nextPendingConnection();
         QObject::connect(s, &QLocalSocket::readyRead, &w, [&w, s] {
@@ -92,7 +91,11 @@ int main(int argc, char **argv)
         for (int s : {SIGTERM, SIGINT, SIGHUP})
             std::signal(s, onSignal);
     }
-    w.show();
+    // Auf dem Tablet zählt jeder Zentimeter: beim ersten Start gleich die ganze Fläche nehmen
+    if (QSettings().contains("geometry"))
+        w.show();
+    else
+        w.showMaximized();
     w.restoreSession();
     for (const QString &f : files)
         w.openPath(f);

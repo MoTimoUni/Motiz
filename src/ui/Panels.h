@@ -1,76 +1,9 @@
 #pragma once
-// Aufklappbare Bedienfelder unter den Werkzeugknöpfen. Alle liegen als Kind im Hauptfenster
-// (keine eigenen Fenster), damit sie unter Wayland und X11 gleich funktionieren.
+// Einstellfelder der Werkzeuge.
 
+#include "Sheets.h"
 #include "core/ToolState.h"
 #include "model/DocState.h"
-
-#include <QFrame>
-#include <QPointer>
-#include <functional>
-
-class QVBoxLayout;
-class QButtonGroup;
-class QLabel;
-
-class PopupPanel : public QFrame {
-    Q_OBJECT
-public:
-    explicit PopupPanel(QWidget *window);
-    // Unter (oder über) dem Anker öffnen
-    void popup(QWidget *anchor);
-    void popupAt(const QPoint &windowPos);
-    static void closeCurrent();
-    static PopupPanel *current();
-
-protected:
-    bool eventFilter(QObject *o, QEvent *e) override;
-    void hideEvent(QHideEvent *e) override;
-    QVBoxLayout *m_box;
-
-private:
-    void open(QPoint p);
-    QPointer<QWidget> m_anchor;
-};
-
-// Farbfeld mit Palette, zuletzt benutzten Farben und freier Wahl
-class ColorGrid : public QWidget {
-    Q_OBJECT
-public:
-    explicit ColorGrid(bool allowNone = false, QWidget *parent = nullptr);
-    void setColor(const QColor &c);
-    QSize sizeHint() const override;
-signals:
-    void picked(const QColor &c); // Alpha 0 = keine
-protected:
-    void paintEvent(QPaintEvent *) override;
-    void mousePressEvent(QMouseEvent *e) override;
-private:
-    QVector<QColor> all() const;
-    QRect cell(int i) const;
-    bool m_none;
-    QColor m_cur;
-};
-
-// Beschrifteter Schieberegler mit Zahlenanzeige; exp: feine Abstufung bei kleinen Werten
-class ValueSlider : public QWidget {
-    Q_OBJECT
-public:
-    ValueSlider(const QString &label, double min, double max, const QString &suffix, int decimals, bool exp, QWidget *parent = nullptr);
-    void setValue(double v);
-    double value() const { return m_v; }
-signals:
-    void changed(double v);
-    void started();  // Regler angefasst bzw. losgelassen: dazwischen ein Undo-Schritt
-    void finished();
-private:
-    double m_min, m_max, m_v = 0;
-    QString m_suffix;
-    int m_dec;
-    bool m_exp;
-    class QSlider *m_slider;
-    QLabel *m_num;
-};
 
 class PenPanel : public PopupPanel {
     Q_OBJECT
@@ -83,7 +16,7 @@ private:
     ToolState *m_t;
     int m_i = 0;
     bool m_busy = false;
-    QButtonGroup *m_kind, *m_dash;
+    TileGroup *m_kind, *m_dash;
     ColorGrid *m_color;
     ValueSlider *m_width, *m_opacity, *m_nib;
     QWidget *m_dashRow, *m_preview;
@@ -127,7 +60,11 @@ signals:
     void chosen(int rows, int cols);
 };
 
-// Auswahl einer Papiervorlage samt Linienabstand und Farben
+// Kleines Blatt mit Lineatur
+void paintPaper(QPainter &p, const QRectF &r, const Template &t, double spacing = 0);
+QString templateShort(Template::Kind k);
+
+// Auswahl einer Papiervorlage samt Linienabstand und Papierfarbe
 class TemplatePicker : public QWidget {
     Q_OBJECT
 public:
@@ -138,9 +75,8 @@ signals:
     void changed();
 private:
     Template m_t;
-    QButtonGroup *m_kind;
+    TileGroup *m_kind, *m_paper;
     ValueSlider *m_space;
-    class QComboBox *m_paper;
 };
 
 class PagePanel : public PopupPanel {
@@ -148,12 +84,20 @@ class PagePanel : public PopupPanel {
 public:
     enum Where { Before, After, End };
     PagePanel(ToolState *t, QWidget *window);
-    void setCurrentSize(const QSizeF &pt) { m_cur = pt; }
+    // fresh: für eine neue Notiz statt für eine weitere Seite
+    void prepare(bool fresh, const QSizeF &currentPt = {});
 signals:
     void add(const PageState &page, int count, int where);
 private:
+    void sizeChanged();
     ToolState *m_t;
     QSizeF m_cur;
+    TemplatePicker *m_tpl;
+    TextButton *m_size;
+    Segments *m_orient;
+    QWidget *m_custom, *m_places;
+    Stepper *m_count, *m_cw, *m_ch;
+    TextButton *m_create;
 };
 
 class ExtendPanel : public PopupPanel {
