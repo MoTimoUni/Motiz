@@ -15,27 +15,14 @@ Das Paket passt zu Ubuntu und Kubuntu **26.04**. Für andere Versionen neu bauen
 **Unter Windows ausprobieren:** Im Startmenü „Notizblatt (Ubuntu)“ öffnen. Das läuft über WSL und nur mit der Maus.
 Deine Windows-Dateien findest du dort unter `/mnt/c`.
 
-## Surface Pro 8 vorbereiten
+## Surface Pro 8 einrichten
 
-1. **Vorher unter Windows:** Daten sichern, alle Windows-Updates einspielen (auch die Firmware) und den BitLocker-Schlüssel notieren.
-2. **Kubuntu 26.04** auf einen USB-Stick schreiben und davon starten: Leiser-Taste gedrückt halten und einschalten.
-   Bootet der Stick nicht und erscheint nur das Windows-Logo, liegt es an einer zu neuen UEFI-Version.
-   Hinweise stehen im Wiki von linux-surface, Seite „Surface Pro 8“.
-3. Nach der Installation den **Surface-Kernel** einrichten. Ohne ihn funktionieren Stift und Touch nicht:
+Die ganze Anleitung mit Bild und Abhakliste steht in `surface/Anleitung.html`. Kurz:
 
-```bash
-wget -qO - https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc \
-  | gpg --dearmor | sudo dd of=/etc/apt/trusted.gpg.d/linux-surface.gpg
-echo "deb [arch=amd64] https://pkg.surfacelinux.com/debian release main" \
-  | sudo tee /etc/apt/sources.list.d/linux-surface.list
-sudo apt update
-sudo apt install linux-surface libwacom-surface iptsd
-sudo apt install linux-surface-secureboot-mok
-sudo update-grub
-```
-
-4. Neu starten. Im blauen Fenster „Enroll MOK“ wählen, Passwort `surface`.
-5. Prüfen: `uname -r` muss das Wort `surface` enthalten.
+1. In Windows Platz schaffen, BitLocker-Schlüssel notieren, Secure Boot ausschalten.
+2. Kubuntu 26.04 vom Stick in den freien Bereich installieren. Windows bleibt daneben erhalten.
+3. `bash einrichten.sh` aus dem Ordner `Surface-Dateien` auf dem Stick starten. Das installiert ohne Internet den Kernel von
+   [linux-surface](https://github.com/linux-surface/linux-surface/wiki/Surface-Pro-8) (ohne ihn gehen Stift und Touch nicht) und Notizblatt.
 
 Die Kameras laufen unter Linux nur eingeschränkt, die Gesichtserkennung gar nicht.
 
