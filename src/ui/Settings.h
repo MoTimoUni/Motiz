@@ -6,12 +6,13 @@
 #include "core/ToolState.h"
 
 class QStackedWidget;
+class Updater;
 
 class Settings : public Sheet {
     Q_OBJECT
 public:
     enum Page { Writing, Look, Storage, Help };
-    Settings(ToolState *t, SyncService *sync, QWidget *window, Page page = Writing);
+    Settings(ToolState *t, SyncService *sync, Updater *updates, QWidget *window, Page page = Writing);
     void showPage(Page p);
 signals:
     void themeChanged();
@@ -25,7 +26,7 @@ private:
     void writing(QVBoxLayout *v, ToolState *t);
     void look(QVBoxLayout *v);
     void storage(QVBoxLayout *v, SyncService *sync);
-    void help(QVBoxLayout *v);
+    void help(QVBoxLayout *v, Updater *updates);
     Segments *m_tabs;
     QStackedWidget *m_stack;
 };

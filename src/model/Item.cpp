@@ -754,15 +754,42 @@ QRectF shapeTextRect(const Item &s)
     return q;
 }
 
+double shapeFontSize(const Item &it)
+{
+    if (it.text.trimmed().isEmpty())
+        return it.fontSize;
+    const QRectF room = shapeTextRect(it);
+    const auto fits = [&](double size) { return textHeight(it.text, it.family, size, it.bold, it.italic, room.width()) <= room.height() + 0.5; };
+    // Lieber etwas kleiner schreiben als mitten im Wort umbrechen. Nur sehr lange Wörter werden geteilt.
+    const QFont font = itemFont(it.family, it.bold, it.italic);
+    const QFontMetricsF fm(font);
+    double word = 0;
+    for (const QString &w : it.text.simplified().split(QLatin1Char(' ')))
+        word = std::max(word, fm.horizontalAdvance(w) / font.pixelSize());
+    double hi = it.fontSize;
+    if (word * hi > room.width())
+        hi = std::max(room.width() / word * 0.99, it.fontSize / 2);
+    if (fits(hi))
+        return hi;
+    double lo = 0.5;
+    while (hi - lo > 0.05) {
+        const double mid = (lo + hi) / 2;
+        (fits(mid) ? lo : hi) = mid;
+    }
+    return lo;
+}
+
+// Der Text schrumpft in die Form hinein. Erst wenn er unlesbar klein würde, wächst sie in die Höhe.
 ItemPtr withShapeText(Item it, const QString &text)
 {
     it.text = text.trimmed().isEmpty() ? QString() : text;
     if (it.text.isEmpty())
         return finalize(std::move(it));
-    const QRectF room = shapeTextRect(it);
-    const double h = textHeight(it.text, it.family, it.fontSize, it.bold, it.italic, room.width());
-    if (h <= room.height() + 0.5)
+    const double least = std::min(it.fontSize, kLeastShapeFont);
+    if (shapeFontSize(it) >= least)
         return finalize(std::move(it));
+    const QRectF room = shapeTextRect(it);
+    const double h = textHeight(it.text, it.family, least, it.bold, it.italic, room.width());
     // Der Platz ist ein fester Anteil der Höhe, abzüglich Rand
     const double pad = 2 * (kTextPad + it.width / 2), share = std::max(0.1, (room.height() + pad) / it.rect.height());
     QRectF r = it.rect;
@@ -832,7 +859,7 @@ static void shapeTextOps(const Item &it, DrawOps &ops)
         return;
     const QRectF r = shapeTextRect(it);
     QPainterPath p;
-    const double h = layoutText(it.text, it.family, it.fontSize, it.bold, it.italic, r.width(), &p, true);
+    const double h = layoutText(it.text, it.family, shapeFontSize(it), it.bold, it.italic, r.width(), &p, true);
     DrawOp txt;
     txt.color = it.color;
     txt.path = it.boxTransform().map(p.translated(r.x(), r.center().y() - h / 2));

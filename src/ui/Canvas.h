@@ -103,6 +103,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
     void leaveEvent(QEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
     bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
@@ -141,6 +142,8 @@ private:
     void revealEditor();                               // Eingabe über der Bildschirmtastatur halten
     void textAt(int page, const QPointF &pt);          // Textwerkzeug: Text, Zelle, Form oder neues Feld bearbeiten
     bool writeInShape(int page, const QPointF &pt);    // Form an der Stelle beschriften
+    void placeShape(const ItemPtr &it);                // gezeichnete Form ablegen, Lostippen schreibt hinein
+    ItemPtr typeTarget(int *page = nullptr) const;     // Form, in die losgetippte Buchstaben gehen
     void updateDev(const QRectF &dev);
     PagePtr shownPage(int i) const;                    // ohne die gerade angehobenen Objekte
 
@@ -150,7 +153,7 @@ private:
     void requestTiles();
 
     // --- Eingabe
-    void press(const Input &in, Tool tool);
+    void press(const Input &in, Tool tool, bool grab);  // grab: die Auswahl darf angefasst werden
     void move(const Input &in);
     void release(const Input &in);
     void cancelAction();
@@ -187,12 +190,15 @@ private:
     bool singleLine() const;
     QPolygonF selectionOutline() const;                // Seite, vier Ecken
     QVector<QPair<int, QPointF>> handles() const;      // Gerätepixel
+    bool grabSelection(const Input &in);               // Griff oder Fläche der Auswahl getroffen: anfassen
     void beginTransform(const Input &in, Action a, int handle);
     void updateTransform(const Input &in);
     void endTransform(const Input &in);
     void lift(bool on);
     void finishLasso();
     ItemPtr itemAt(int page, const QPointF &pt, double radius) const;
+    bool pageFrame(int page, const Item &it) const;    // leerer Rahmen um die halbe Seite
+    ItemPtr tapTarget(int page, const QPointF &pt, double radius) const; // was Antippen beim aktuellen Werkzeug auswählt
     void validateSelection();
 
     // --- Text
@@ -242,6 +248,8 @@ private:
     // Auswahl
     Selection m_sel;
     bool m_lifted = false;
+    bool m_tapSelects = false;      // Antippen statt Schieben wählt das Objekt darunter aus
+    Selection m_placed;             // gerade gezeichnete Form, bis zur nächsten Berührung
     int m_handle = HNone;
     QTransform m_xf;                // laufende Verschiebung/Skalierung (Seite)
     ItemList m_changed;             // laufende Fassung bei Einzelobjekten

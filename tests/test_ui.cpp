@@ -232,6 +232,153 @@ private slots:
         QCOMPARE(u.last()->type, ItemType::Shape);
         QCOMPARE(u.last()->shape, ShapeKind::Ellipse);
     }
+    // „Schieben“ mit Maus und Stift: Klick wählt aus, Ziehen rollt weiter
+    void handSelectsByClick()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        const auto shape = [&](ShapeKind k, const QRectF &r) {
+            Item it;
+            it.type = ItemType::Shape;
+            it.shape = k;
+            it.rect = r;
+            u.d()->addItems(0, {finalize(std::move(it))});
+        };
+        shape(ShapeKind::Rect, {100, 100, 160, 100});
+        u.t()->setTool(Tool::Hand);
+        const QPointF before = u.at({0, 0});
+        u.drag({180, 150}, {180, 120});
+        QVERIFY(QLineF(before, u.at({0, 0})).length() > 10);
+        QVERIFY(!u.c()->hasSelection());
+        QCOMPARE(u.last()->rect, QRectF(100, 100, 160, 100));
+        // Die mittlere Maustaste rollt nur
+        QTest::mouseClick(u.c(), Qt::MiddleButton, {}, u.at({180, 150}).toPoint());
+        QVERIFY(!u.c()->hasSelection());
+        u.click({180, 150});
+        QVERIFY(u.c()->hasSelection());
+        QCOMPARE(u.t()->tool(), Tool::Hand);
+        QTest::mouseClick(u.c(), Qt::MiddleButton, {}, u.at({450, 380}).toPoint());
+        QVERIFY(u.c()->hasSelection());
+        u.drag({180, 150}, {210, 180});
+        QVERIFY(std::abs(u.last()->rect.x() - 130) < 2 && std::abs(u.last()->rect.y() - 130) < 2);
+        const QRectF r = u.last()->rect;
+        u.drag(r.bottomRight(), r.bottomRight() - QPointF(60, 40));
+        QVERIFY(u.last()->rect.width() < r.width() - 20);
+        u.click({450, 380});
+        QVERIFY(!u.c()->hasSelection());
+        // Stift: antippen, dann verschieben. Handschrift lässt sich so nicht aus Versehen greifen.
+        const QRectF s = u.last()->rect;
+        u.t()->setTool(Tool::Pen);
+        u.draw({{300, 340}, {400, 340}});
+        u.t()->setTool(Tool::Hand);
+        u.draw({{350, 340}});
+        QVERIFY(!u.c()->hasSelection());
+        u.draw({s.center()});
+        QVERIFY(u.c()->hasSelection());
+        u.draw({s.center(), s.center() + QPointF(40, 0)});
+        QVERIFY(std::abs(u.d()->page(0).items.first()->rect.x() - s.x() - 40) < 2);
+        // Werkzeugwechsel hebt die Auswahl auf
+        u.t()->setTool(Tool::Pen);
+        QVERIFY(!u.c()->hasSelection());
+        // Rahmen um die Seite: nur auf seiner Linie, innen rollt es weiter
+        waitPenIdle();
+        u.t()->setTool(Tool::Hand);
+        const QRectF frame = u.d()->page(0).rect().adjusted(20, 20, -20, -20);
+        shape(ShapeKind::Rect, frame);
+        u.click({450, 380});
+        QVERIFY(!u.c()->hasSelection());
+        u.click({frame.left(), 380});
+        QVERIFY(u.c()->hasSelection());
+        u.drag({450, 380}, {450, 340});
+        QCOMPARE(u.last()->rect, frame);
+        // Doppelklick beschriftet, auch beim Schieben
+        const QPointF in = u.d()->page(0).items.first()->rect.center();
+        QTest::mouseDClick(u.c(), Qt::LeftButton, {}, u.at(in).toPoint());
+        QVERIFY(u.editor());
+    }
+    // Form ziehen und lostippen: Die Buchstaben gehen hinein und sind keine Kürzel
+    void typeIntoNewShape()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        u.w->activateWindow();
+        const auto keys = [&](const QString &s) {
+            for (QChar ch : s) {
+                QWidget *w = QApplication::focusWidget();
+                QVERIFY(w);
+                QTest::keyClick(w, ch.toLatin1());
+            }
+        };
+        u.t()->setTool(Tool::Shape);
+        u.t()->shape = ShapeKind::Rect;
+        u.drag({100, 100}, {260, 170});
+        QCOMPARE(u.items(), 1);
+        QVERIFY(!u.editor());
+        const QRectF r = u.last()->rect;
+        keys("Pel 1");
+        QVERIFY(u.editor());
+        QCOMPARE(u.editor()->toPlainText(), QString("Pel 1"));
+        QCOMPARE(u.t()->tool(), Tool::Shape);
+        const double normal = u.editor()->font().pixelSize();
+        u.shot("lostippen");
+        keys(" und dann noch sehr viel mehr Text, der bei voller Schrift nie in den kleinen Kasten passt, also wird er kleiner");
+        QVERIFY(u.editor()->font().pixelSize() < normal);
+        u.shot("lostippen-voll");
+        u.c()->finishEditing();
+        QCOMPARE(u.items(), 1);
+        QVERIFY(u.last()->text.startsWith("Pel 1 und"));
+        QCOMPARE(u.last()->rect, r);
+        QVERIFY(r.adjusted(-2, -2, 2, 2).contains(u.last()->bounds));
+        u.shot("lostippen-fertig");
+        // Größer ziehen: Die Schrift wächst mit, aber nicht über die eingestellte Größe
+        const double small = shapeFontSize(*u.last()), wish = u.last()->fontSize;
+        QVERIFY(small < wish);
+        const ItemPtr big = withRect(*u.last(), r.adjusted(0, 0, 200, 200));
+        QCOMPARE(shapeFontSize(*big), wish);
+        QVERIFY(shapeFontSize(*withRect(*u.last(), r.adjusted(0, 0, 30, 20))) > small);
+        // Nächste Form: Nach Berührung, Rückgängig oder Esc sind Buchstaben wieder Kürzel
+        u.drag({100, 300}, {260, 370});
+        QCOMPARE(u.items(), 2);
+        u.d()->undo();
+        keys("p");
+        QVERIFY(!u.editor());
+        QCOMPARE(u.t()->tool(), Tool::Pen);
+        u.t()->setTool(Tool::Shape);
+        u.drag({100, 300}, {260, 370});
+        QTest::keyClick(u.c(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(u.items(), 1);
+        // Linien nehmen keinen Text
+        u.t()->shape = ShapeKind::Line;
+        u.drag({100, 500}, {300, 500});
+        keys("h");
+        QVERIFY(!u.editor());
+        QCOMPARE(u.t()->tool(), Tool::Hand);
+        // Ausgewählte Form: tippen hängt an, Entf löscht weiterhin
+        const QPointF mid = u.d()->page(0).items.first()->rect.center();
+        u.click(mid);
+        QVERIFY(u.c()->hasSelection());
+        keys("X");
+        QVERIFY(u.editor());
+        QVERIFY(u.editor()->toPlainText().endsWith("kleinerX"));
+        u.c()->finishEditing();
+        const int n = u.items();
+        QTest::keyClick(u.c(), Qt::Key_Delete);
+        QCOMPARE(u.items(), n - 1);
+        // Freihand gezeichnetes Rechteck, am Ende stillgehalten
+        u.t()->setTool(Tool::Pen);
+        u.draw(circle({300, 650}, 50, 0.1, 6.35), 0, false, {}, false);
+        QTest::qWait(900);
+        u.penEvent(QEvent::TabletRelease, u.at({350, 653}), 0);
+        QCOMPARE(u.last()->shape, ShapeKind::Ellipse);
+        keys("Zelle");
+        QVERIFY(u.editor());
+        u.c()->finishEditing();
+        QCOMPARE(u.last()->text, QString("Zelle"));
+        // Nach einem gewöhnlichen Strich bleiben es Kürzel
+        u.draw({{100, 600}, {160, 640}});
+        keys("e");
+        QCOMPARE(u.t()->tool(), Tool::Eraser);
+    }
     void textAndTable()
     {
         Ui u;

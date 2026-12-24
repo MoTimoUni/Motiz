@@ -63,7 +63,8 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
     connect(&m_tiles, &TileRenderer::previewReady, this, qOverload<>(&QWidget::update));
     connect(m_tools, &ToolState::toolChanged, this, [this] {
         finishEditing();
-        if (m_tools->tool() != Tool::Select)
+        m_placed = {};
+        if (m_tools->tool() != Tool::Select && m_tools->tool() != Tool::Hand)
             clearSelection();
         update();
     });
@@ -865,7 +866,10 @@ void Canvas::endStroke()
     }
     m_action = Action::None;
     m_liveItem.reset();
-    m_doc->addItems(m_page, {item});
+    if (m_recognized)
+        placeShape(item);
+    else
+        m_doc->addItems(m_page, {item});
     clearLive();
 }
 
@@ -1082,7 +1086,7 @@ void Canvas::clearSelection()
     if (m_lifted)
         lift(false);
     const bool had = hasSelection();
-    m_sel = {};
+    m_sel = m_placed = {};
     m_changed.clear();
     m_xf = {};
     if (had) {
@@ -1116,6 +1120,7 @@ void Canvas::select(int page, const ItemList &items)
     m_sel.items = items;
     m_changed.clear();
     m_xf = {};
+    setFocus(); // der Finger holt den Tastaturfokus nicht von selbst
     update();
     emit selectionChanged();
 }
@@ -1137,6 +1142,28 @@ ItemPtr Canvas::itemAt(int page, const QPointF &pt, double radius) const
     // Leere Formen lassen sich auch in der Mitte antippen
     for (int i = l.size() - 1; i >= 0; --i)
         if (l[i]->type == ItemType::Shape && l[i]->isBox() && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)))
+            return l[i];
+    return nullptr;
+}
+
+bool Canvas::pageFrame(int page, const Item &it) const
+{
+    const QRectF p = m_doc->page(page).rect();
+    return holdsText(it) && it.text.isEmpty() && it.rect.width() * it.rect.height() > 0.35 * p.width() * p.height();
+}
+
+ItemPtr Canvas::tapTarget(int page, const QPointF &pt, double radius) const
+{
+    if (m_tools->tool() != Tool::Hand)
+        return itemAt(page, pt, radius);
+    // Beim Schieben zählen nur eingefügte Objekte. Auf Handschrift tippt man auch zum Zoomen.
+    const ItemList &l = m_doc->page(page).items;
+    const auto usable = [](const Item &it) { return it.type != ItemType::Stroke && it.type != ItemType::TextMark; };
+    for (int i = l.size() - 1; i >= 0; --i)
+        if (usable(*l[i]) && l[i]->hit(pt, radius))
+            return l[i];
+    for (int i = l.size() - 1; i >= 0; --i)
+        if (l[i]->type == ItemType::Shape && l[i]->isBox() && !pageFrame(page, *l[i]) && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)))
             return l[i];
     return nullptr;
 }
@@ -1679,9 +1706,7 @@ bool Canvas::writeInShape(int page, const QPointF &pt)
     const ItemPtr hit = page >= 0 ? itemAt(page, pt, 6) : nullptr;
     if (!hit || !holdsText(*hit))
         return false;
-    // Ein Rahmen um die halbe Seite ist kein Kasten zum Beschriften, darin entstehen freie Textfelder
-    const QRectF p = m_doc->page(page).rect();
-    if (hit->text.isEmpty() && hit->rect.width() * hit->rect.height() > 0.35 * p.width() * p.height())
+    if (pageFrame(page, *hit)) // kein Kasten zum Beschriften, darin entstehen freie Textfelder
         return false;
     editText(page, pt, hit);
     return true;
@@ -1716,14 +1741,21 @@ void Canvas::placeEditor()
         return;
     const double k = dpr();
     QRectF r = m_editStyle.rect;
+    double size = m_editStyle.fontSize;
     if (m_editCell >= 0) {
         r = tableCellRect(m_editStyle, m_editCell);
     } else if (m_editStyle.type == ItemType::Shape) {
         // Das Feld wächst aus der Mitte und deckt den bisherigen Text ab
         const QRectF room = shapeTextRect(m_editStyle).adjusted(-3, 0, 3, 0);
-        const auto high = [&](const QString &t) { return textHeight(t, m_editStyle.family, m_editStyle.fontSize, m_editStyle.bold, m_editStyle.italic, room.width() - 6) + 6; };
+        const auto fitted = [&](const QString &t) {
+            Item s = m_editStyle;
+            s.text = t;
+            return std::max(shapeFontSize(s), std::min(s.fontSize, kLeastShapeFont));
+        };
+        const auto high = [&](const QString &t, double pt) { return textHeight(t, m_editStyle.family, pt, m_editStyle.bold, m_editStyle.italic, room.width()) + 6; };
+        size = fitted(m_editor->toPlainText());
         r = room;
-        r.setHeight(std::max(high(m_editor->toPlainText()), m_editStyle.text.isEmpty() ? 0 : high(m_editStyle.text)));
+        r.setHeight(std::max(high(m_editor->toPlainText(), size), m_editStyle.text.isEmpty() ? 0 : high(m_editStyle.text, fitted(m_editStyle.text))));
         r.moveCenter(room.center());
     } else {
         const double h = textHeight(m_editor->toPlainText(), m_editStyle.family, m_editStyle.fontSize, m_editStyle.bold, m_editStyle.italic,
@@ -1737,7 +1769,7 @@ void Canvas::placeEditor()
     const double pad = 3 * m_scale / k;
     const QFont f = [&] {
         QFont x(m_editStyle.family == "Serif" ? "Noto Serif" : m_editStyle.family == "Mono" ? "DejaVu Sans Mono" : "Noto Sans");
-        x.setPixelSize(std::max(4, qRound(m_editStyle.fontSize * m_scale / k)));
+        x.setPixelSize(std::max(4, m_editStyle.type == ItemType::Shape ? qFloor(size * m_scale / k) : qRound(size * m_scale / k)));
         x.setBold(m_editStyle.bold);
         x.setItalic(m_editStyle.italic);
         return x;
@@ -1862,6 +1894,45 @@ bool Canvas::eventFilter(QObject *o, QEvent *e)
     return QWidget::eventFilter(o, e);
 }
 
+// Buchstaben, Ziffern und Zeichen, aber keine Kürzel mit Strg. AltGr meldet Windows als Strg+Alt.
+static bool typesText(const QKeyEvent *e)
+{
+    const QString t = e->text();
+    const auto m = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    return !t.isEmpty() && !t[0].isSpace() && (t[0].isPrint() || t[0].isHighSurrogate()) && (!m || m == (Qt::ControlModifier | Qt::AltModifier));
+}
+
+void Canvas::placeShape(const ItemPtr &it)
+{
+    m_doc->addItems(m_page, {it});
+    m_placed = {m_doc->page(m_page).id, {it}};
+    setFocus();
+}
+
+ItemPtr Canvas::typeTarget(int *page) const
+{
+    const Selection &s = hasSelection() ? m_sel : m_placed;
+    if (!m_doc || m_editor || m_action != Action::None || s.items.size() != 1 || !holdsText(*s.items[0]))
+        return nullptr;
+    const int i = m_doc->indexOf(s.page);
+    if (i < 0 || !m_doc->page(i).items.contains(s.items[0]))
+        return nullptr; // inzwischen rückgängig gemacht
+    if (page)
+        *page = i;
+    return s.items[0];
+}
+
+void Canvas::keyPressEvent(QKeyEvent *e)
+{
+    int page = 0;
+    const ItemPtr it = typesText(e) ? typeTarget(&page) : nullptr;
+    if (!it)
+        return QWidget::keyPressEvent(e);
+    editText(page, it->rect.center(), it);
+    m_editor->insertPlainText(e->text());
+    emit selectionChanged(); // Leiste ausblenden
+}
+
 // ================================================================ Textmarkierung
 
 void Canvas::updateTextMark(const QPointF &pt)
@@ -1877,9 +1948,55 @@ void Canvas::updateTextMark(const QPointF &pt)
 
 // ================================================================ Werkzeuge
 
-void Canvas::press(const Input &in, Tool tool)
+bool Canvas::grabSelection(const Input &in)
+{
+    const double k = dpr(), grab = (in.src == Src::Finger ? 28 : 18) * k;
+    const auto begin = [&](Action a, int handle) {
+        beginTransform(in, a, handle);
+        return true;
+    };
+    int best = HNone;
+    double bd = grab;
+    for (const auto &h : handles())
+        if (const double d = dist(h.second, in.pos); d < bd) {
+            bd = d;
+            best = h.first;
+        }
+    const int page = selectionPage();
+    if (page < 0)
+        return false;
+    if (singleBox() && m_sel.items[0]->type == ItemType::Table) {
+        const Item &t = *m_sel.items[0];
+        const QTransform x = t.boxTransform() * pageToDev(page);
+        double c = 0;
+        for (int i = 0; i + 1 < t.cols.size(); ++i) {
+            c += t.cols[i];
+            if (dist(x.map(QPointF(t.rect.x() + c * t.rect.width(), t.rect.top())), in.pos) < grab)
+                return begin(Action::TableLine, i);
+        }
+        c = 0;
+        for (int i = 0; i + 1 < t.rows.size(); ++i) {
+            c += t.rows[i];
+            if (dist(x.map(QPointF(t.rect.left(), t.rect.y() + c * t.rect.height())), in.pos) < grab)
+                return begin(Action::TableLine, 1000 + i);
+        }
+    }
+    if (best != HNone)
+        return begin(best == HRotate ? Action::Rotate : best >= HP0 ? Action::Endpoint : best >= HTop ? Action::Side : Action::Scale, best);
+    // Im Rahmen um die halbe Seite schiebt „Schieben“ weiter das Papier, nur seine Linie fasst ihn an
+    const bool line = singleLine() || (m_tools->tool() == Tool::Hand && m_sel.items.size() == 1 && pageFrame(page, *m_sel.items[0]));
+    const QPolygonF o = pageToDev(page).map(selectionOutline());
+    const QRectF b = o.boundingRect().adjusted(-6 * k, -6 * k, 6 * k, 6 * k);
+    const bool inside = line ? m_sel.items[0]->hit(toPage(page, in.pos), 9 * k / m_scale)
+                             : (o.containsPoint(in.pos, Qt::WindingFill) || (std::min(b.width(), b.height()) < 40 * k && b.contains(in.pos)));
+    return inside && begin(Action::Move, HNone);
+}
+
+void Canvas::press(const Input &in, Tool tool, bool grab)
 {
     m_fling.stop();
+    m_placed = {};
+    m_tapSelects = grab; // gilt für Maus und Stift, den Finger wertet touchEnded aus
     if (!m_doc)
         return;
     if (m_editor) {
@@ -1897,43 +2014,8 @@ void Canvas::press(const Input &in, Tool tool)
         emit addPageRequested();
         return;
     }
-    const double k = dpr();
-    // Griffe der Auswahl gehen immer vor
-    if (hasSelection() && tool == Tool::Select) {
-        const double grab = (in.src == Src::Finger ? 28 : 18) * k;
-        int best = HNone;
-        double bd = grab;
-        for (const auto &h : handles())
-            if (const double d = dist(h.second, in.pos); d < bd) {
-                bd = d;
-                best = h.first;
-            }
-        const int page = selectionPage();
-        if (singleBox() && m_sel.items[0]->type == ItemType::Table) {
-            const Item &t = *m_sel.items[0];
-            const QTransform x = t.boxTransform() * pageToDev(page);
-            double c = 0;
-            for (int i = 0; i + 1 < t.cols.size(); ++i) {
-                c += t.cols[i];
-                if (dist(x.map(QPointF(t.rect.x() + c * t.rect.width(), t.rect.top())), in.pos) < grab)
-                    return beginTransform(in, Action::TableLine, i);
-            }
-            c = 0;
-            for (int i = 0; i + 1 < t.rows.size(); ++i) {
-                c += t.rows[i];
-                if (dist(x.map(QPointF(t.rect.left(), t.rect.y() + c * t.rect.height())), in.pos) < grab)
-                    return beginTransform(in, Action::TableLine, 1000 + i);
-            }
-        }
-        if (best != HNone)
-            return beginTransform(in, best == HRotate ? Action::Rotate : best >= HP0 ? Action::Endpoint : best >= HTop ? Action::Side : Action::Scale, best);
-        const QPolygonF o = pageToDev(page).map(selectionOutline());
-        const QRectF b = o.boundingRect().adjusted(-6 * k, -6 * k, 6 * k, 6 * k);
-        const bool inside = singleLine() ? m_sel.items[0]->hit(toPage(page, in.pos), 9 * k / m_scale)
-                                         : (o.containsPoint(in.pos, Qt::WindingFill) || (std::min(b.width(), b.height()) < 40 * k && b.contains(in.pos)));
-        if (inside)
-            return beginTransform(in, Action::Move, HNone);
-    }
+    if (grab && hasSelection() && grabSelection(in))
+        return;
     const int page = pageAt(in.pos, tool == Tool::Select || tool == Tool::Snip);
     if (tool == Tool::Hand) { // auch zwischen den Seiten und am Rand
         m_action = Action::Pan;
@@ -1948,7 +2030,10 @@ void Canvas::press(const Input &in, Tool tool)
     m_page = page;
     const QPointF pt = toPage(page, in.pos);
     switch (tool) {
-    case Tool::Pen: beginStroke(in, page); break;
+    case Tool::Pen:
+        clearSelection();
+        beginStroke(in, page);
+        break;
     case Tool::Eraser:
         clearSelection();
         m_action = Action::Erase;
@@ -1965,6 +2050,7 @@ void Canvas::press(const Input &in, Tool tool)
         m_lasso = QPolygonF({in.pos});
         break;
     case Tool::Shape:
+        clearSelection();
         m_action = Action::ShapeDrag;
         m_liveOpacity = 1;
         m_liveMultiply = false;
@@ -2001,7 +2087,8 @@ void Canvas::longPress()
     const int i = pageAt(at.pos, false);
     if (!onSelection && i >= 0)
         if (const ItemPtr it = itemAt(i, toPage(i, at.pos), 8 * dpr() / m_scale)) {
-            m_tools->setTool(Tool::Select);
+            if (m_tools->tool() != Tool::Hand)
+                m_tools->setTool(Tool::Select);
             select(i, {it});
             return; // die Leiste an der Auswahl bietet alles Weitere
         }
@@ -2149,7 +2236,7 @@ void Canvas::release(const Input &in)
         m_liveItem.reset();
         const bool tap = dist(m_start.pos, in.pos) <= 6 * k;
         if (it && !tap)
-            m_doc->addItems(m_page, {it});
+            placeShape(it);
         clearLive();
         if (tap)
             writeInShape(m_page, toPage(m_page, in.pos)); // antippen beschriftet eine vorhandene Form
@@ -2181,10 +2268,19 @@ void Canvas::release(const Input &in)
     }
     case Action::Pan:
         m_action = Action::None;
-        if (dist(m_start.pos, in.pos) < 6 * k)
-            followLink(in.pos);
-        else
+        if (dist(m_start.pos, in.pos) >= 6 * k) {
             startFling(in.time);
+            break;
+        }
+        if (m_tapSelects) {
+            const int i = pageAt(in.pos, false);
+            if (const ItemPtr it = i >= 0 ? tapTarget(i, toPage(i, in.pos), 6 * k / m_scale) : nullptr) {
+                select(i, {it});
+                break;
+            }
+            clearSelection();
+        }
+        followLink(in.pos);
         break;
     case Action::None: break;
     default: endTransform(in);
@@ -2295,7 +2391,10 @@ void Canvas::tabletEvent(QTabletEvent *e)
         if (m_action != Action::None || !(e->buttons() & Qt::LeftButton))
             return;
         setFocus();
-        press(in, eraserEnd ? Tool::Eraser : barrel ? m_tools->barrelTool : m_tools->tool());
+        {
+            const Tool t = eraserEnd ? Tool::Eraser : barrel ? m_tools->barrelTool : m_tools->tool();
+            press(in, t, t == Tool::Select || (t == Tool::Hand && !barrel));
+        }
         break;
     case QEvent::TabletMove:
         if (m_action != Action::None)
@@ -2317,14 +2416,17 @@ void Canvas::mousePressEvent(QMouseEvent *e)
         const int i = m_doc ? pageAt(e->position() * dpr(), false) : -1;
         if (i >= 0 && !hasSelection())
             if (const ItemPtr it = itemAt(i, toPage(i, e->position() * dpr()), 5 * dpr() / m_scale)) {
-                m_tools->setTool(Tool::Select);
+                if (m_tools->tool() != Tool::Hand)
+                    m_tools->setTool(Tool::Select);
                 select(i, {it});
             }
         emit contextMenuRequested(e->pos());
         return;
     }
     Input in{e->position() * dpr(), -1, Src::Mouse, e->modifiers(), quint64(e->timestamp())};
-    press(in, e->button() == Qt::MiddleButton ? Tool::Hand : m_tools->tool());
+    const bool middle = e->button() == Qt::MiddleButton;
+    const Tool t = middle ? Tool::Hand : m_tools->tool();
+    press(in, t, !middle && (t == Tool::Select || t == Tool::Hand));
 }
 
 void Canvas::mouseMoveEvent(QMouseEvent *e)
@@ -2353,8 +2455,8 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *e)
         return;
     const QPointF dev = e->position() * dpr();
     const int i = pageAt(dev, false);
-    if (i >= 0 && m_tools->tool() == Tool::Select) {
-        const ItemPtr it = itemAt(i, toPage(i, dev), 3);
+    if (i >= 0 && e->button() == Qt::LeftButton && (m_tools->tool() == Tool::Select || m_tools->tool() == Tool::Hand)) {
+        const ItemPtr it = tapTarget(i, toPage(i, dev), 3);
         if (it && (it->type == ItemType::Text || holdsText(*it))) {
             cancelAction();
             return editText(i, toPage(i, dev), it);
@@ -2396,6 +2498,12 @@ bool Canvas::event(QEvent *e)
         }
         break;
     }
+    case QEvent::ShortcutOverride: // P, E, 1 … sind hier Text und keine Kürzel
+        if (typesText(static_cast<QKeyEvent *>(e)) && typeTarget()) {
+            e->accept();
+            return true;
+        }
+        break;
     case QEvent::DevicePixelRatioChange:
         m_live = QImage();
         if (m_fit)
@@ -2592,9 +2700,8 @@ void Canvas::touch(QTouchEvent *e)
             m_lead = m_fingers.first().id;
             m_touchPos = m_fingers.first().pos;
             m_tapEnds = m_editor; // Tippen neben ein offenes Textfeld schließt nur dieses
-            // Mit dem Auswahlwerkzeug darf auch der Finger Objekte schieben
-            const bool onSel = hasSelection() && selectionRect().adjusted(-24, -40, 24, 24).contains((m_touchPos / k).toPoint());
-            press(input(), draws ? tool : onSel ? Tool::Select : Tool::Hand);
+            // Ausgewählte Objekte darf der Finger immer anfassen, daneben schiebt er das Papier
+            press(input(), draws ? tool : Tool::Hand, !draws || tool == Tool::Select || tool == Tool::Hand);
             if (penWithin(1500) && (tool == Tool::Pen || tool == Tool::Eraser))
                 m_long.stop();
         } else if (m_action == Action::Pan && m_actionSrc == Src::Finger) {
@@ -2732,9 +2839,9 @@ void Canvas::touchEnded(const Input &in, bool draws)
         return;
     }
     m_tapPos = in.pos;
-    if (t == Tool::Select && !m_editor) {
+    if ((t == Tool::Select || t == Tool::Hand) && !m_editor) {
         // Der zweite Tipp auf dasselbe Objekt schreibt hinein, er zoomt nicht
-        const ItemPtr it = i >= 0 ? itemAt(i, pt, 10 * k / m_scale) : nullptr;
+        const ItemPtr it = i >= 0 ? tapTarget(i, pt, 10 * k / m_scale) : nullptr;
         if (it)
             return select(i, {it});
         clearSelection();

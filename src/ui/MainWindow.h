@@ -17,6 +17,7 @@
 class QHBoxLayout;
 class QStackedWidget;
 class Keyboard;
+class Updater;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -32,9 +33,11 @@ public:
     void showStart();
     bool closeAll();                        // speichert alles; false = Abbruch
     void restoreSession();
+    void openSettings(int page = 0);
 
     Canvas *canvas() { return m_canvas; }
     ToolState *tools() { return m_tools; }
+    Updater *updater() { return m_updater; }
     QuickWheel *wheel() { return m_wheel; }
     Document *current() const;
     int documentCount() const { return int(m_docs.size()); }
@@ -94,7 +97,7 @@ private:
     void exportImages();
     void printDocument();
     void renameDialog();
-    void openSettings(int page = 0);
+    void restartForUpdate();                // speichern, schließen, neue Fassung öffnen
     void newMenu(QWidget *anchor);
     void insertMenu();
     void statusMenu();
@@ -114,6 +117,8 @@ private:
 
     ToolState *m_tools;
     SyncService *m_sync;
+    Updater *m_updater;
+    bool m_restart = false;
     std::vector<Tab> m_docs;
     int m_cur = -1;
 

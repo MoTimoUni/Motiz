@@ -2,6 +2,7 @@
 
 #include "Keyboard.h"
 #include "Theme.h"
+#include "Updater.h"
 #include "core/Platform.h"
 #include "pdf/PdfWriter.h"
 
@@ -20,9 +21,10 @@
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolState(this)), m_sync(new SyncService(this))
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolState(this)), m_sync(new SyncService(this)), m_updater(new Updater(this))
 {
     setWindowTitle("Notizblatt");
     setAcceptDrops(true);
@@ -161,6 +163,26 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
         if (Sheet::active())
             Sheet::active()->place();
     });
+    connect(m_updater, &Updater::ready, this, [this] {
+#ifdef Q_OS_WIN
+        m_toast->say(tr("Version %1 ist da. Sie wird beim Schließen eingespielt.").arg(m_updater->version()), 12000, tr("Jetzt neu starten"), [this] { m_updater->install(); });
+#else
+        m_toast->say(tr("Version %1 ist da.").arg(m_updater->version()), 12000, tr("Jetzt installieren"), [this] { m_updater->install(); });
+#endif
+    });
+    connect(m_updater, &Updater::changed, this, [this] {
+        if (m_updater->state() == Updater::Installing)
+            toast(m_updater->message(), 120000);
+        else if (m_updater->state() == Updater::Ready && m_updater->failed())
+            toast(m_updater->message(), 8000);
+    });
+    connect(m_updater, &Updater::installed, this, &MainWindow::restartForUpdate, Qt::QueuedConnection);
+    if (const QString last = QSettings().value("version").toString(); last != NB_VERSION) {
+        QSettings().setValue("version", NB_VERSION);
+        if (!last.isEmpty())
+            QTimer::singleShot(1500, this, [this] { toast(tr("Notizblatt ist jetzt auf Version %1.").arg(NB_VERSION), 5000); });
+    }
+    m_updater->start();
     qApp->installEventFilter(this); // nach dem Wischfilter, damit der Handballenschutz zuerst drankommt
     buildShortcuts();
     refreshTools();
@@ -773,10 +795,20 @@ void MainWindow::closeEvent(QCloseEvent *e)
 {
     QSettings().setValue("geometry", saveGeometry());
     QSettings().setValue("window/max", isMaximized() || isFullScreen());
-    if (closeAll())
-        e->accept();
-    else
-        e->ignore();
+    if (!closeAll())
+        return e->ignore();
+    e->accept();
+    if (!qApp->isSavingSession()) // beim Herunterfahren bleibt keine Zeit, dann eben beim nächsten Mal
+        m_updater->closing(m_restart);
+}
+
+void MainWindow::restartForUpdate()
+{
+    if (Sheet::active())
+        Sheet::active()->done();
+    m_restart = true;
+    if (!close())
+        m_restart = false;
 }
 
 // ================================================================ Befehle
@@ -1151,7 +1183,7 @@ void MainWindow::renameDialog()
 
 void MainWindow::openSettings(int page)
 {
-    auto *s = new Settings(m_tools, m_sync, this, Settings::Page(page));
+    auto *s = new Settings(m_tools, m_sync, m_updater, this, Settings::Page(page));
     connect(s, &Settings::themeChanged, this, [this] {
         refreshTools();
         refreshSaveState();

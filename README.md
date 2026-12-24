@@ -42,6 +42,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 | Stift | schreibt; das Radiererende und die Stifttaste radieren (Taste ist umstellbar) |
 | Ein Finger | verschiebt das Papier (auf „Zwei Fingern“ umstellbar, dann stört der Handballen nie) |
 | Zwei Finger | zoomen und verschieben |
+| Beim Schieben (Hand) etwas antippen | wählt Form, Text, Tabelle oder Bild aus; dann verschieben oder an den Griffen vergrößern. Ohne Antippen rollt nur das Papier |
 | Zwei Finger tippen | rückgängig (drei Finger: wiederholen) |
 | Doppeltipp | vergrößern oder zurück auf Seitenbreite |
 | Lange drücken | weitere Aktionen, auf Papier, Dateien, Tabs und Seiten; auf Knöpfen erscheint der Name |
@@ -55,7 +56,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
 - **Verschieben:** „Auswahl“ wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
 - **Saubere Formen:** Form zeichnen und den Stift am Ende kurz stillhalten.
-- **In Formen schreiben:** mit dem Text- oder Formwerkzeug hineintippen, oder die Form auswählen und nochmal antippen. Der Text sitzt mittig und wandert mit.
+- **In Formen schreiben:** Form zeichnen und auf der Tastatur lostippen. Oder mit dem Text- oder Formwerkzeug hineintippen, oder die Form auswählen und nochmal antippen. Der Text sitzt mittig und wandert mit. Reicht der Platz nicht, wird die Schrift kleiner; ziehst du die Form größer, wächst sie wieder bis zur eingestellten Größe.
 - **Ohne Stift:** Einstellungen → Schreiben → „Mit dem Finger zeichnen“. Formen, Marker und Ausschnitt gehen auch so mit dem Finger, solange kein Stift benutzt wurde.
 - **PDF-Ausschnitt:** Rahmen um eine Abbildung ziehen und überall einfügen.
 - **Tabellen:** mit dem Textwerkzeug in eine Zelle tippen. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
@@ -68,7 +69,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 Öffnet sich gleichzeitig die Tastatur von KDE, schalte eine von beiden aus: in Notizblatt unter Einstellungen → Schreiben,
 in KDE unter Systemeinstellungen → Virtuelle Tastatur.
 
-Mit angesteckter Tastatur gehen auch diese Tasten: `P` Stift, `E` Radierer, `L` Auswahl, `H` Schieben, `F` Formen, `T` Text, `M` Marker, `A` Ausschnitt,
+Mit angesteckter Tastatur gehen auch diese Tasten (nicht direkt nach dem Zeichnen einer Form, dann schreiben sie hinein): `P` Stift, `E` Radierer, `L` Auswahl, `H` Schieben, `F` Formen, `T` Text, `M` Marker, `A` Ausschnitt,
 `1`–`9` Stifte, `Strg+Z`/`Strg+Y`, `Strg+F` suchen, `Strg+N` neue Notiz, `F11` Vollbild.
 
 ## Speichern
@@ -77,6 +78,15 @@ Mit angesteckter Tastatur gehen auch diese Tasten: `P` Stift, `E` Radierer, `L` 
 - Vor der ersten Änderung an einer fremden PDF landet das Original im Unterordner `Originale`.
 - Eigene Notizen liegen in `~/Notizblatt` (in den Einstellungen änderbar).
 - Klappt das Speichern nicht, zeigt das Programm das an und legt eine Sicherung ab.
+
+## Neue Versionen
+
+Notizblatt sieht einmal am Tag auf apps.piepwatch.de nach, lädt eine neue Version im Hintergrund und sagt Bescheid.
+
+- **Windows:** Sie wird beim nächsten Schließen eingespielt, oder sofort mit „Jetzt neu starten“. Deinstallieren ist nie nötig, auch eine von Hand geladene Setup-Datei ersetzt die alte Version.
+- **Linux:** „Jetzt installieren“ fragt nach deinem Passwort und startet danach neu.
+
+Notizen, Einstellungen und offene Dateien bleiben. Von Hand nachsehen oder abschalten: Einstellungen → Hilfe → „Neue Versionen“.
 
 ## pCloud
 
@@ -95,7 +105,7 @@ Ohne eigene Angabe liegen die Notizen in pCloud unter `Applications/Notizblatt`.
 sudo bash tools/setup-ubuntu.sh   # einmalig: Pakete
 bash tools/build.sh               # bauen, Ergebnis in ~/notizblatt/build
 bash tools/test-all.sh            # alle Tests
-(cd ~/notizblatt/build && cpack -G DEB)
+bash tools/package.sh             # Installationspaket nach paket/
 ```
 
 `tests/test_ui_crawl.cpp` tippt jeden Knopf an und schickt zufällige Eingaben. Mehr Zufallsläufe: `NB_MONKEYS=50 bash tools/test.sh test_ui_crawl:monkey`

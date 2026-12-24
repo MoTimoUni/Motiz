@@ -158,7 +158,9 @@ int tableCellAt(const Item &table, const QPointF &p);
 QRectF tableCellRect(const Item &table, int cell); // lokale (ungedrehte) Koordinaten
 bool holdsText(const Item &it);              // geschlossene Form, in die man schreiben kann
 QRectF shapeTextRect(const Item &shape);     // Platz für den Text, lokale (ungedrehte) Koordinaten
-ItemPtr withShapeText(Item shape, const QString &text); // die Form wächst mit, wenn der Text nicht hineinpasst
+double shapeFontSize(const Item &shape);     // Schriftgröße, mit der der Text hineinpasst, höchstens fontSize
+constexpr double kLeastShapeFont = 6;        // kleiner schrumpft Text beim Schreiben nicht, dann wächst die Form
+ItemPtr withShapeText(Item shape, const QString &text);
 double textHeight(const QString &text, const QString &family, double size, bool bold, bool italic, double width);
 
 const QImage &grainTile(); // Alpha8-Kachel für den Bleistift, wiederholbar

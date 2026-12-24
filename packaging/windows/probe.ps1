@@ -1,4 +1,4 @@
-﻿# Probe wie beim Benutzer: installieren, mit einer PDF starten, Bild machen, schließen, entfernen.
+﻿# Probe wie beim Benutzer: installieren, mit einer PDF starten, Bild machen, schließen, im Betrieb aktualisieren, entfernen.
 # Aufruf: probe.ps1 -Setup <Setup.exe> -Bild <Ausgabe.png>
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Bild)
 $ErrorActionPreference = 'Stop'
@@ -12,6 +12,7 @@ Pruefe ($p.ExitCode -eq 0 -and (Test-Path "$app\notizblatt.exe")) 'installiert'
 Pruefe (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Notizblatt.lnk") 'Eintrag im Startmenü'
 $r = Start-Process "$app\rclone.exe" -ArgumentList 'version' -Wait -PassThru -NoNewWindow
 Pruefe ($r.ExitCode -eq 0) 'rclone startet'
+Pruefe (Test-Path "$app\tls\*.dll") 'kann verschlüsselt nach neuen Versionen fragen'
 
 # Kleine PDF mit Umlaut im Namen
 $pdf = Join-Path $env:TEMP 'Übung 1.pdf'
@@ -37,6 +38,27 @@ Pruefe ($z.WaitForExit(8000)) 'zweiter Start landet im offenen Fenster'
 [void]$a.CloseMainWindow()
 Pruefe ($a.WaitForExit(10000)) 'schließt sauber'
 Pruefe ($a.ExitCode -eq 0) 'ohne Fehler beendet'
+
+# Update, während das Programm offen ist: wartet auf das Schließen, tauscht aus, startet neu
+$a = Start-Process "$app\notizblatt.exe" -PassThru
+Start-Sleep 5
+Set-Content "$app\alt.txt" 'von der alten Fassung'
+$u = Start-Process $Setup -ArgumentList '/S', '/START' -PassThru
+Start-Sleep 15
+$u.Refresh()
+Pruefe (-not $u.HasExited) 'Update wartet, solange Notizblatt offen ist'
+Pruefe (Test-Path "$app\alt.txt") 'bis dahin bleibt die alte Fassung ganz'
+[void]$a.CloseMainWindow()
+Pruefe ($a.WaitForExit(10000)) 'schließt für das Update'
+Pruefe ($u.WaitForExit(60000)) 'Update wird fertig'
+Pruefe ($u.ExitCode -eq 0) 'Update ohne Fehler'
+Pruefe (-not (Test-Path "$app\alt.txt")) 'alte Fassung ersetzt'
+Pruefe (-not (Test-Path "$app.alt") -and -not (Test-Path "$app.neu")) 'keine Reste'
+Start-Sleep 5
+$n = @(Get-Process notizblatt -ErrorAction SilentlyContinue)
+Pruefe ($n.Count -eq 1 -and $n[0].MainWindowTitle -ne '') 'startet nach dem Update von selbst'
+[void]$n[0].CloseMainWindow()
+Pruefe ($n[0].WaitForExit(10000)) 'schließt wieder'
 
 $e = Start-Process "$app\Entfernen.exe" -ArgumentList '/S' -PassThru -Wait
 for ($i = 0; $i -lt 20 -and (Test-Path "$app\notizblatt.exe"); $i++) { Start-Sleep 1 }

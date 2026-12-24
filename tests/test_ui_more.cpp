@@ -3,11 +3,6 @@
 
 class TestUiMore : public QObject {
     Q_OBJECT
-    static QByteArray fileBytes(const QString &p)
-    {
-        QFile f(p);
-        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
-    }
 private slots:
     void writeOnRotatedPage()
     {

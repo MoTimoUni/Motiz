@@ -5,6 +5,7 @@
 #include "Frame.h"
 #include "Keyboard.h"
 #include "Theme.h"
+#include "Updater.h"
 #include "core/Document.h"
 #include "core/Platform.h"
 
@@ -50,7 +51,7 @@ private:
 };
 } // namespace
 
-Settings::Settings(ToolState *t, SyncService *sync, QWidget *window, Page start) : Sheet(window, tr("Einstellungen"), 640, 760)
+Settings::Settings(ToolState *t, SyncService *sync, Updater *updates, QWidget *window, Page start) : Sheet(window, tr("Einstellungen"), 640, 760)
 {
     setObjectName("settings");
     m_tabs = new Segments({tr("Schreiben"), tr("Aussehen"), tr("Ablage"), tr("Hilfe")});
@@ -60,7 +61,7 @@ Settings::Settings(ToolState *t, SyncService *sync, QWidget *window, Page start)
     m_stack->addWidget(page([=, this](QVBoxLayout *v) { writing(v, t); }));
     m_stack->addWidget(page([=, this](QVBoxLayout *v) { look(v); }));
     m_stack->addWidget(page([=, this](QVBoxLayout *v) { storage(v, sync); }));
-    m_stack->addWidget(page([=, this](QVBoxLayout *v) { help(v); }));
+    m_stack->addWidget(page([=, this](QVBoxLayout *v) { help(v, updates); }));
     connect(m_tabs, &Segments::changed, m_stack, &QStackedWidget::setCurrentIndex);
     showPage(start);
 }
@@ -288,7 +289,7 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     });
 }
 
-void Settings::help(QVBoxLayout *v)
+void Settings::help(QVBoxLayout *v, Updater *updates)
 {
     v->setSpacing(4);
     const struct { const char *icon; QString title, sub; } rows[] = {
@@ -299,11 +300,57 @@ void Settings::help(QVBoxLayout *v)
         {"palette", tr("Zweimal antippen stellt ein"), tr("Ein gewählter Stift oder ein gewähltes Werkzeug öffnet beim nächsten Antippen seine Einstellungen.")},
         {"dotsgrip", tr("Leiste verschieben"), tr("Am Griff an einen anderen Rand ziehen. Stifte lassen sich halten und umsortieren.")},
         {"wheel", tr("Schnellkreis"), tr("Ziehen verschiebt ihn, antippen klappt ihn auf, eine Aktion darin gedrückt halten tauscht sie aus.")},
-        {"shapes", tr("Saubere Formen"), tr("Kreis, Linie oder Rechteck zeichnen und am Ende kurz stillhalten.")},
+        {"shapes", tr("Saubere Formen"), tr("Kreis, Linie oder Rechteck zeichnen und am Ende kurz stillhalten. Lostippen auf der Tastatur schreibt direkt hinein.")},
+        {"hand", tr("Beim Schieben antippen"), tr("Ein Tipp auf eine Form, einen Text oder ein Bild wählt es aus. Dann verschieben oder an den Griffen vergrößern.")},
         {"grid", tr("Seiten sortieren"), tr("In der Seitenleiste oder Übersicht eine Seite halten und an ihren neuen Platz ziehen.")},
     };
     for (const auto &r : rows)
         v->addWidget(new InfoRow(r.icon, r.title, r.sub));
+    if (Updater::possible()) {
+        v->addSpacing(8);
+        v->addWidget(heading(tr("Neue Versionen")));
+        auto *state = dimLabel({});
+        state->setObjectName("update-state");
+        state->setWordWrap(true);
+        auto *go = new TextButton({}, TextButton::Tonal, "sync");
+        go->setObjectName("update-go");
+        const auto show = [=] {
+            const Updater::State s = updates->state();
+            const bool there = s == Updater::Ready || s == Updater::Installed;
+            const QString text = updates->message();
+            state->setText(text.isEmpty() ? tr("Installiert ist Version %1.").arg(NB_VERSION) : text);
+#ifdef Q_OS_WIN
+            go->setText(there ? tr("Jetzt neu starten") : tr("Jetzt nachsehen"));
+#else
+            go->setText(s == Updater::Installed ? tr("Jetzt neu starten") : there ? tr("Jetzt installieren") : tr("Jetzt nachsehen"));
+#endif
+            go->setKind(there ? TextButton::Primary : TextButton::Tonal);
+            go->setEnabled(s != Updater::Checking && s != Updater::Loading && s != Updater::Installing);
+        };
+        show();
+        connect(updates, &Updater::changed, state, show);
+        connect(go, &QAbstractButton::clicked, updates, [=] {
+            if (updates->state() == Updater::Installed)
+                emit updates->installed();
+            else if (updates->state() == Updater::Ready)
+                updates->install();
+            else
+                updates->check(true);
+        });
+        auto *row = new QHBoxLayout;
+        row->addWidget(state, 1);
+        row->addWidget(go);
+        v->addLayout(row);
+        auto *sw = new SwitchRow(tr("Neue Versionen selbst holen"),
+#ifdef Q_OS_WIN
+                                 tr("Einmal am Tag nachsehen. Eingespielt wird beim Schließen, deine Notizen bleiben unberührt."),
+#else
+                                 tr("Einmal am Tag nachsehen und Bescheid geben. Deine Notizen bleiben unberührt."),
+#endif
+                                 Updater::automatic());
+        connect(sw, &QAbstractButton::toggled, this, [](bool on) { Updater::setAutomatic(on); });
+        v->addWidget(sw);
+    }
     auto *about = dimLabel(tr("Notizblatt %1. Symbole: Lucide (ISC-Lizenz). PDF: MuPDF (AGPL).").arg(NB_VERSION));
     about->setContentsMargins(4, 12, 0, 0);
     v->addWidget(about);

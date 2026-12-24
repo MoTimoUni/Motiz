@@ -113,7 +113,7 @@ class TestUiLook : public QObject {
         Ui u;
         style(dark);
         u.note();
-        auto *s = new Settings(u.t(), u.w->findChild<SyncService *>(), u.w.get());
+        auto *s = new Settings(u.t(), u.w->findChild<SyncService *>(), u.w->updater(), u.w.get());
         s->open();
         for (int i = 0; i < 4; ++i) {
             s->showPage(Settings::Page(i));

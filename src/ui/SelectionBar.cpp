@@ -192,7 +192,7 @@ void SelectionBar::refresh()
     m_color->setColor(first->color);
     m_fill->setColor(first->fill);
     m_width->setValue(first->width);
-    m_font->setValue(first->fontSize);
+    m_font->setValue(holdsText(*first) ? shapeFontSize(*first) : first->fontSize); // in vollen Formen ist der Text kleiner
     m_opacity->setValue(first->opacity * 100);
     adjustSize();
     place();

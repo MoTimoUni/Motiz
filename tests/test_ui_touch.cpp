@@ -537,6 +537,62 @@ private slots:
         QVERIFY(u.c()->view().offset.y() - w.offset.y() > 100);
         QVERIFY(qFuzzyCompare(u.c()->view().scale, w.scale));
     }
+    // „Schieben“: Der Finger rollt, erst ein Tipp auf eine Form wählt sie aus. Dann geht verschieben und vergrößern.
+    void handSelectsByTap()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        QTest::qWait(1050);
+        Item it;
+        it.type = ItemType::Shape;
+        it.shape = ShapeKind::Rect;
+        it.rect = {150, 200, 160, 100};
+        u.d()->addItems(0, {finalize(std::move(it))});
+        u.t()->setTool(Tool::Hand);
+        const auto at = [&](QPointF pt) { return in(u, u.c(), u.at(pt)); };
+        const auto tap = [&](QPointF pt) { QTest::qWait(400); u.touchTap(at(pt)); };
+        const auto drag = [&](QPointF a, QPointF b) { QTest::qWait(400); u.touchDrag(at(a), at(b)); QTest::qWait(50); };
+        // Wischen über die Form schiebt nur das Papier
+        const QPointF before = u.at({0, 0});
+        drag({230, 250}, {230, 180});
+        QTest::qWait(900); // ausrollen lassen
+        QVERIFY(QLineF(before, u.at({0, 0})).length() > 20);
+        QVERIFY(!u.c()->hasSelection());
+        QCOMPARE(u.last()->rect, QRectF(150, 200, 160, 100));
+        // Antippen wählt aus, auch die leere Mitte
+        tap({230, 250});
+        QVERIFY(u.c()->hasSelection());
+        QCOMPARE(u.t()->tool(), Tool::Hand);
+        QVERIFY(!u.editor());
+        u.shot("schieben-ausgewaehlt");
+        drag({230, 250}, {260, 270});
+        QVERIFY(std::abs(u.last()->rect.x() - 180) < 3);
+        QVERIFY(std::abs(u.last()->rect.width() - 160) < 0.01);
+        // Ecke ziehen vergrößert
+        const QRectF r = u.last()->rect;
+        drag(r.bottomRight(), r.bottomRight() + QPointF(50, 40));
+        QVERIFY(u.last()->rect.width() > r.width() + 20);
+        QVERIFY(u.c()->hasSelection());
+        // Zweiter Tipp schreibt hinein, daneben tippen hebt die Auswahl auf
+        tap(u.last()->rect.center());
+        QVERIFY(u.editor());
+        u.c()->finishEditing();
+        tap({60, 400});
+        QVERIFY(!u.c()->hasSelection());
+        QCOMPARE(u.items(), 1);
+        // Neben der Auswahl schiebt der Finger das Papier, statt ein Lasso zu ziehen
+        tap(u.last()->rect.center());
+        QVERIFY(u.c()->hasSelection());
+        const QRectF same = u.last()->rect;
+        drag({60, 420}, {60, 360});
+        QCOMPARE(u.last()->rect, same);
+        QVERIFY(u.c()->hasSelection());
+        // Langes Drücken wählt ebenfalls aus und lässt das Werkzeug stehen
+        tap({60, 400});
+        u.touchTap(at(u.last()->rect.center()), 700);
+        QVERIFY(u.c()->hasSelection());
+        QCOMPARE(u.t()->tool(), Tool::Hand);
+    }
     void writeIntoShapes()
     {
         Ui u;
@@ -566,7 +622,7 @@ private slots:
         QCOMPARE(u.last()->type, ItemType::Shape);
         QCOMPARE(u.last()->text, QString("Niere"));
         QCOMPARE(u.last()->rect, QRectF(100, 100, 160, 60));
-        // Auswahl: antippen, nochmal antippen. Zu viel Text macht die Form höher
+        // Auswahl: antippen, nochmal antippen. Zu viel Text wird kleiner, die Form bleibt
         u.t()->setTool(Tool::Select);
         u.c()->clearSelection();
         tap({180, 130});
@@ -576,8 +632,8 @@ private slots:
         QVERIFY(u.editor());
         QTest::keyClicks(u.editor(), " filtert das Blut und bildet den Harn, etwa 180 Liter Primaerharn am Tag, davon bleiben eineinhalb");
         u.c()->finishEditing();
-        QVERIFY(u.last()->rect.height() > 70);
-        QCOMPARE(u.last()->rect.top(), 100.);
+        QCOMPARE(u.last()->rect, QRectF(100, 100, 160, 60));
+        QVERIFY(shapeFontSize(*u.last()) < u.last()->fontSize - 1);
         QVERIFY(u.last()->rect.adjusted(-2, -2, 2, 2).contains(u.last()->bounds));
         // Formwerkzeug: antippen beschriftet, ziehen zeichnet (ohne Stift auch mit dem Finger)
         for (const ShapeKind k : {ShapeKind::Ellipse, ShapeKind::Diamond, ShapeKind::Triangle}) {
@@ -695,7 +751,7 @@ private slots:
         PopupPanel::closeCurrent();
         u.w->showStart();
         check("Start");
-        auto *s = new Settings(u.t(), u.w->findChild<SyncService *>(), u.w.get());
+        auto *s = new Settings(u.t(), u.w->findChild<SyncService *>(), u.w->updater(), u.w.get());
         s->open();
         for (int i = 0; i < 4; ++i) {
             s->showPage(Settings::Page(i));

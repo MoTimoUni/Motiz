@@ -149,6 +149,12 @@ struct Ui {
     }
 };
 
+inline QByteArray fileBytes(const QString &p)
+{
+    QFile f(p);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
 // Fremdes Programm nachstellen: unter Linux ein Shellskript, unter Windows eine Stapeldatei
 inline QString fakeProgram(const QString &path, const QByteArray &sh, const QByteArray &bat)
 {
