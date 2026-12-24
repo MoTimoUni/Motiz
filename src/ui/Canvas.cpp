@@ -25,7 +25,8 @@ static QElapsedTimer &penClock()
     static QElapsedTimer t;
     return t;
 }
-bool Canvas::penActive() { return penClock().isValid() && penClock().elapsed() < 450; }
+static bool penWithin(int ms) { return penClock().isValid() && penClock().elapsed() < ms; }
+bool Canvas::penActive() { return penWithin(450); }
 
 static double dist(const QPointF &a, const QPointF &b) { return std::hypot(a.x() - b.x(), a.y() - b.y()); }
 
@@ -96,6 +97,7 @@ void Canvas::setDocument(Document *doc)
             validateSelection();
             m_tiles.syncPages(m_doc->state().pages, m_tileScale);
             relayout();
+            emit pagesChanged();
             clampOffset();
             updateCurrentPage();
             requestTiles();
@@ -104,6 +106,7 @@ void Canvas::setDocument(Document *doc)
         });
     }
     relayout();
+    emit pagesChanged();
     if (m_fit)
         fitWidth();
     m_off = QPointF(m_off.x(), -1e9);
@@ -856,7 +859,8 @@ void Canvas::endStroke()
             }
         }
         // Genauigkeit an den Zoom koppeln: bei starker Vergrößerung feiner
-        s.pts = fitStroke(m_pts, std::clamp(0.22 * dpr() / m_scale, 0.015, 0.12));
+        const double px = dpr() / m_scale; // ein Bildschirmpunkt auf der Seite
+        s.pts = fitStroke(smoothStroke(m_pts, std::min(7.5 * m_tools->smoothing, 5.0) * px), std::clamp(0.22 * px, 0.015, 0.12));
         item = finalize(std::move(s));
     }
     m_action = Action::None;
@@ -1197,6 +1201,8 @@ void Canvas::editSelected()
         editText(page, it->rect.topLeft(), it);
     else if (it->type == ItemType::Table)
         editCell(page, it, 0);
+    else if (holdsText(*it))
+        editText(page, it->rect.center(), it);
     emit selectionChanged();
 }
 
@@ -1337,9 +1343,9 @@ void Canvas::endTransform(const Input &in)
         update();
         // Antippen eines schon ausgewählten Textes oder einer Tabelle öffnet die Eingabe (die Maus nimmt den Doppelklick)
         const ItemPtr one = old.size() == 1 ? old.first() : nullptr;
-        if (a == Action::Move && in.src != Src::Mouse && one && dist(m_start.pos, in.pos) < 8 * dpr() && (one->type == ItemType::Text || one->type == ItemType::Table)) {
+        if (a == Action::Move && in.src != Src::Mouse && one && dist(m_start.pos, in.pos) < 8 * dpr() && (one->type == ItemType::Text || one->type == ItemType::Table || holdsText(*one))) {
             const QPointF pt = toPage(from, in.pos);
-            if (one->type == ItemType::Text)
+            if (one->type != ItemType::Table)
                 editText(from, pt, one);
             else
                 editCell(from, one, tableCellAt(*one, pt));
@@ -1456,7 +1462,7 @@ void Canvas::copySelection()
     QStringList text;
     for (const ItemPtr &it : m_sel.items) {
         b = b.united(it->bounds);
-        if (it->type == ItemType::Text)
+        if (!it->text.isEmpty())
             text << it->text;
     }
     const double s = std::min({3.0, 3000 / std::max(b.width(), 1.0), 3000 / std::max(b.height(), 1.0)});
@@ -1612,7 +1618,14 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
         m_sel = {m_doc->page(page).id, {existing}};
         m_editItem = existing;
         m_lifted = false;
-        lift(true);
+        if (existing->type == ItemType::Text) {
+            lift(true);
+        } else if (existing->text.isEmpty()) { // Form bekommt ihren ersten Text
+            m_editStyle.fontSize = m_tools->textSize;
+            m_editStyle.family = m_tools->textFamily;
+            m_editStyle.bold = m_tools->textBold;
+            m_editStyle.italic = m_tools->textItalic;
+        }
     } else {
         m_editStyle = {};
         m_editStyle.type = ItemType::Text;
@@ -1630,6 +1643,11 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
     ed->setAttribute(Qt::WA_NoMousePropagation); // Stift und Finger gehören dem Textfeld
     ed->setAcceptRichText(false);
     ed->setPlainText(m_editStyle.text);
+    if (m_editStyle.type == ItemType::Shape) {
+        QTextOption o = ed->document()->defaultTextOption();
+        o.setAlignment(Qt::AlignHCenter);
+        ed->document()->setDefaultTextOption(o);
+    }
     ed->setFrameShape(QFrame::NoFrame);
     ed->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1652,8 +1670,21 @@ void Canvas::textAt(int page, const QPointF &pt)
         editText(page, pt, hit);
     else if (hit && hit->type == ItemType::Table)
         editCell(page, hit, tableCellAt(*hit, pt));
-    else
+    else if (!writeInShape(page, pt))
         editText(page, pt, nullptr);
+}
+
+bool Canvas::writeInShape(int page, const QPointF &pt)
+{
+    const ItemPtr hit = page >= 0 ? itemAt(page, pt, 6) : nullptr;
+    if (!hit || !holdsText(*hit))
+        return false;
+    // Ein Rahmen um die halbe Seite ist kein Kasten zum Beschriften, darin entstehen freie Textfelder
+    const QRectF p = m_doc->page(page).rect();
+    if (hit->text.isEmpty() && hit->rect.width() * hit->rect.height() > 0.35 * p.width() * p.height())
+        return false;
+    editText(page, pt, hit);
+    return true;
 }
 
 void Canvas::editCell(int page, const ItemPtr &table, int cell)
@@ -1687,6 +1718,13 @@ void Canvas::placeEditor()
     QRectF r = m_editStyle.rect;
     if (m_editCell >= 0) {
         r = tableCellRect(m_editStyle, m_editCell);
+    } else if (m_editStyle.type == ItemType::Shape) {
+        // Das Feld wächst aus der Mitte und deckt den bisherigen Text ab
+        const QRectF room = shapeTextRect(m_editStyle).adjusted(-3, 0, 3, 0);
+        const auto high = [&](const QString &t) { return textHeight(t, m_editStyle.family, m_editStyle.fontSize, m_editStyle.bold, m_editStyle.italic, room.width() - 6) + 6; };
+        r = room;
+        r.setHeight(std::max(high(m_editor->toPlainText()), m_editStyle.text.isEmpty() ? 0 : high(m_editStyle.text)));
+        r.moveCenter(room.center());
     } else {
         const double h = textHeight(m_editor->toPlainText(), m_editStyle.family, m_editStyle.fontSize, m_editStyle.bold, m_editStyle.italic,
                                     r.width() - 6) + 6;
@@ -1762,6 +1800,18 @@ void Canvas::finishEditing()
         if (selected)
             m_sel.items = {n};
         m_doc->setItems(m_editPage, l, old->bounds.united(n->bounds));
+        return;
+    }
+    if (at >= 0 && old->type == ItemType::Shape) {
+        if (text != old->text && !(text.trimmed().isEmpty() && old->text.isEmpty())) {
+            Item t = m_editStyle;
+            t.text.clear();
+            const ItemPtr n = withShapeText(std::move(t), text);
+            l[at] = n;
+            m_sel.items = {n};
+            m_doc->setItems(m_editPage, l, old->bounds.united(n->bounds));
+        }
+        emit selectionChanged();
         return;
     }
     if (at >= 0) {
@@ -1842,8 +1892,8 @@ void Canvas::press(const Input &in, Tool tool)
     // Langes Drücken: Finger überall, Stift nur beim Auswählen (sonst wird geschrieben)
     if (in.src == Src::Finger || (in.src == Src::Pen && tool == Tool::Select))
         m_long.start();
-    const QRectF add((m_addRect.topLeft() * m_scale - m_off), m_addRect.size() * m_scale);
-    if (add.contains(in.pos)) {
+    // Der Finger rollt auch von hier aus weiter, erst das Antippen legt eine Seite an
+    if (in.src != Src::Finger && addButton().contains(in.pos)) {
         emit addPageRequested();
         return;
     }
@@ -1885,6 +1935,12 @@ void Canvas::press(const Input &in, Tool tool)
             return beginTransform(in, Action::Move, HNone);
     }
     const int page = pageAt(in.pos, tool == Tool::Select || tool == Tool::Snip);
+    if (tool == Tool::Hand) { // auch zwischen den Seiten und am Rand
+        m_action = Action::Pan;
+        m_vel = {};
+        m_track = {{in.time, {}}};
+        return;
+    }
     if (page < 0) {
         clearSelection();
         return;
@@ -1927,7 +1983,7 @@ void Canvas::press(const Input &in, Tool tool)
         update();
         break;
     }
-    default: m_action = Action::Pan; m_vel = {}; break;
+    default: break;
     }
 }
 
@@ -2024,8 +2080,7 @@ void Canvas::move(const Input &in)
     case Action::TextMark: updateTextMark(toPage(m_page, in.pos)); break;
     case Action::Pan: {
         const QPointF d = m_last.pos - in.pos;
-        const double dt = std::max<double>(1, double(in.time - m_last.time)) / 1000;
-        m_vel = m_vel * 0.6 + d / dt * 0.4;
+        trackPan(d, in.time);
         scrollBy(d);
         break;
     }
@@ -2092,9 +2147,12 @@ void Canvas::release(const Input &in)
         m_action = Action::None;
         const ItemPtr it = m_liveItem;
         m_liveItem.reset();
-        if (it && dist(m_start.pos, in.pos) > 6 * k)
+        const bool tap = dist(m_start.pos, in.pos) <= 6 * k;
+        if (it && !tap)
             m_doc->addItems(m_page, {it});
         clearLive();
+        if (tap)
+            writeInShape(m_page, toPage(m_page, in.pos)); // antippen beschriftet eine vorhandene Form
         break;
     }
     case Action::TextMark: {
@@ -2123,12 +2181,10 @@ void Canvas::release(const Input &in)
     }
     case Action::Pan:
         m_action = Action::None;
-        if (dist(m_start.pos, in.pos) < 6 * k) {
+        if (dist(m_start.pos, in.pos) < 6 * k)
             followLink(in.pos);
-        } else if (in.time - m_last.time < 60 && std::hypot(m_vel.x(), m_vel.y()) > 150 * k) {
-            m_flingClock.start();
-            m_fling.start();
-        }
+        else
+            startFling(in.time);
         break;
     case Action::None: break;
     default: endTransform(in);
@@ -2216,6 +2272,8 @@ void Canvas::leaveEvent(QEvent *)
 
 void Canvas::tabletEvent(QTabletEvent *e)
 {
+    if (!penActive())
+        undoPalm();
     penClock().start();
     // Der Stift hat Vorrang: laufende Fingergesten abbrechen
     if (m_actionSrc == Src::Finger && m_action != Action::None)
@@ -2297,7 +2355,7 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *e)
     const int i = pageAt(dev, false);
     if (i >= 0 && m_tools->tool() == Tool::Select) {
         const ItemPtr it = itemAt(i, toPage(i, dev), 3);
-        if (it && it->type == ItemType::Text) {
+        if (it && (it->type == ItemType::Text || holdsText(*it))) {
             cancelAction();
             return editText(i, toPage(i, dev), it);
         }
@@ -2348,120 +2406,347 @@ bool Canvas::event(QEvent *e)
     return QWidget::event(e);
 }
 
+// Weg der letzten Augenblicke merken. Mehrere Meldungen können dieselbe Zeit tragen, wenn das
+// Zeichnen gerade dauerte: deshalb zählt der Weg über eine Spanne, nicht der letzte Schritt.
+void Canvas::trackPan(const QPointF &d, quint64 time)
+{
+    const QPointF at = (m_track.isEmpty() ? QPointF() : m_track.last().pos) + d;
+    if (!m_track.isEmpty() && m_track.last().time == time)
+        m_track.last().pos = at;
+    else
+        m_track << PanStep{time, at};
+    while (m_track.size() > 2 && time - m_track[1].time > 90)
+        m_track.removeFirst();
+}
+
+void Canvas::startFling(quint64 time)
+{
+    constexpr double kSlow = 150, kFast = 6500; // Punkte pro Sekunde
+    if (m_track.size() < 2 || time - m_track.last().time > 60)
+        return;
+    const double dt = std::max<double>(40, double(m_track.last().time - m_track.first().time)) / 1000;
+    m_vel = (m_track.last().pos - m_track.first().pos) / dt;
+    // Der Bildschirm verliert den Finger manchmal kurz: der Rest des Wischens bremst nicht ab
+    if (time - m_touchBegin < 150 && QPointF::dotProduct(m_vel, m_resumeVel) > 0 && dist(m_resumeVel, {}) > dist(m_vel, {}))
+        m_vel = m_resumeVel;
+    const double v = dist(m_vel, {});
+    if (v < kSlow * dpr())
+        return;
+    m_vel *= std::min(1.0, kFast * dpr() / v);
+    m_flingClock.start();
+    m_fling.start();
+}
+
+void Canvas::glide(const std::function<void()> &f)
+{
+    if (m_glide)
+        m_glide->stop();
+    const double s0 = m_scale;
+    const QPointF o0 = m_off;
+    f();
+    const double s1 = m_scale;
+    const QPointF o1 = m_off;
+    const bool fit = m_fit;
+    if (!theme::animated() || !isVisible() || (s0 == s1 && o0 == o1))
+        return;
+    m_glide = new QVariantAnimation(this);
+    m_glide->setDuration(200);
+    m_glide->setEasingCurve(QEasingCurve::InOutCubic);
+    m_glide->setStartValue(0.0);
+    m_glide->setEndValue(1.0);
+    connect(m_glide, &QVariantAnimation::valueChanged, this, [=, this](const QVariant &v) {
+        const double t = v.toDouble(), s = s0 * std::pow(s1 / s0, t);
+        // Um den Punkt zoomen, der dabei stehen bleibt
+        const double part = std::abs(s1 - s0) < 1e-6 * s0 ? t : (s - s0) / (s1 - s0);
+        m_scale = t >= 1 ? s1 : s;
+        m_off = t >= 1 ? o1 : o0 + (o1 - o0) * part;
+        m_fit = t >= 1 && fit;
+        placeEditor();
+        clearLive();
+        m_settle.start(110);
+        updateCurrentPage();
+        update();
+        emit viewChanged();
+    });
+    m_glide->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void Canvas::undoPalm()
+{
+    const bool lying = !m_fingers.isEmpty() && !m_touchBlocked;
+    if (!m_panning || m_viewBefore.scale <= 0 || (!lying && (!m_touchClock.isValid() || m_touchClock.elapsed() > 900)))
+        return;
+    // Weit gewischt oder gezoomt hat eine Hand mit Absicht
+    const View v = view();
+    const double way = dist(v.offset, m_viewBefore.offset), zoom = v.scale / m_viewBefore.scale;
+    m_panning = false;
+    if (way > (lying ? 200 : 80) || zoom > 1.25 || zoom < 0.8)
+        return;
+    m_fling.stop();
+    const bool fit = m_fit;
+    setView(m_viewBefore);
+    m_fit = fit;
+}
+
+QRectF Canvas::addButton() const { return {m_addRect.topLeft() * m_scale - m_off, m_addRect.size() * m_scale}; }
+
+bool Canvas::fingerUses(Tool t) const
+{
+    // Ohne Stift in Reichweite müssen Formen, Marker und Ausschnitt auch mit dem Finger gehen
+    return m_tools->fingerDraws || t == Tool::Snip || (!penClock().isValid() && (t == Tool::Shape || t == Tool::TextMark));
+}
+
 void Canvas::touch(QTouchEvent *e)
 {
     e->accept();
     // Touchpads melden sich ebenfalls hier, gehören aber zum Scrollen
     if (e->device() && e->device()->type() == QInputDevice::DeviceType::TouchPad)
         return;
+    const double k = dpr();
+    const quint64 now = e->timestamp();
     const bool begin = e->type() == QEvent::TouchBegin;
     if (e->type() == QEvent::TouchCancel) {
         if (m_actionSrc == Src::Finger)
             cancelAction();
         m_fingers.clear();
+        m_pinchDist = 0;
+        m_touchBlocked = m_zooming = false;
+        m_gestureEnd = now;
         return;
     }
     if (begin) {
+        // Berührt der Finger rollendes Papier, hält er es nur an
+        const bool rolling = m_fling.isActive() || m_glide;
+        m_resumeVel = m_fling.isActive() ? m_vel : QPointF();
+        m_fling.stop();
+        if (m_glide)
+            m_glide->stop();
         m_fingers.clear();
+        m_pinchDist = m_touchTravel = 0;
         m_maxFingers = 0;
-        m_touchTravel = 0;
+        m_zooming = m_zoomed = m_panning = false;
+        m_viewBefore = view();
+        m_resumed = m_gestureEnd && now - m_gestureEnd < 150;
         m_touchClock.start();
+        m_touchBegin = now;
+        m_touchTap = !rolling && (!m_gestureEnd || now - m_gestureEnd > 250);
         // Handballen: Berührungen, solange der Stift in der Nähe ist, zählen nicht
         m_touchBlocked = penActive() || (m_action != Action::None && m_actionSrc == Src::Pen);
-        m_fling.stop();
     }
     if (penActive())
         m_touchBlocked = true;
 
-    const QHash<int, QPointF> old = m_fingers;
+    // Schritte der Finger, die schon da waren. Neue und verschwundene zählen nicht, darum springt nichts.
+    QVector<int> gone;
+    QPointF sum, lead;
+    int steps = 0;
     for (const QEventPoint &pt : e->points()) {
-        const QPointF pos = pt.position() * dpr();
-        if (pt.state() == QEventPoint::Released) {
-            m_fingers.remove(pt.id());
-        } else {
-            if (old.contains(pt.id()))
-                m_touchTravel = std::max(m_touchTravel, dist(pos, pt.pressPosition() * dpr()));
-            m_fingers.insert(pt.id(), pos);
+        const QPointF pos = pt.position() * k;
+        auto f = std::find_if(m_fingers.begin(), m_fingers.end(), [&](const Finger &x) { return x.id == pt.id(); });
+        if (f == m_fingers.end()) {
+            if (pt.state() == QEventPoint::Released)
+                continue;
+            m_fingers << Finger{pt.id(), 1, pos, pos, 0, now, now};
+            continue;
         }
+        const double dt = std::max<double>(8, double(now - f->last)), way = dist(pos, f->pos);
+        if (way > 220 * k + 3 * f->speed * dt || pt.state() == QEventPoint::Pressed) {
+            // So schnell ist kein Finger: der Bildschirm hat zwei verwechselt (die Nummern werden wiederverwendet)
+            f->start = pos;
+            f->speed = 0;
+            f->seen = 0;
+            m_touchTap = false;
+            if (f->id == m_pairA || f->id == m_pairB)
+                m_pairA = -1;
+        } else {
+            sum += pos - f->pos;
+            ++steps;
+            if (f->id == m_lead)
+                lead = pos - f->pos;
+            f->speed = (f->speed + way / dt) / 2;
+            m_touchTravel = std::max(m_touchTravel, dist(pos, f->start));
+        }
+        f->pos = pos;
+        f->last = now;
+        ++f->seen;
+        if (pt.state() == QEventPoint::Released)
+            gone << pt.id();
     }
-    const bool newMax = m_fingers.size() > m_maxFingers;
     m_maxFingers = std::max<int>(m_maxFingers, m_fingers.size());
-    const quint64 now = e->timestamp();
+    const Tool tool = m_tools->tool();
+    const bool draws = fingerUses(tool);
+    const auto input = [&] { return Input{m_touchPos, -1, Src::Finger, e->modifiers(), now}; };
+    // Wer gerade noch geschrieben hat, legt eher die Hand ab, als dass er wischt: dann zählt nur Deutliches
+    const bool writer = penWithin(4000);
+    const auto pan = [&] { // ab hier rollen und zoomen die Finger
+        if (m_action != Action::None && m_actionSrc == Src::Finger)
+            cancelAction();
+        m_action = Action::Pan;
+        m_actionSrc = Src::Finger;
+        m_start = m_last = input();
+        m_track = {{now, {}}};
+    };
 
-    if (!m_touchBlocked) {
-        const bool draws = m_tools->fingerDraws && m_maxFingers == 1;
-        const QPointF first = e->points().isEmpty() ? QPointF() : e->points().first().position() * dpr();
-        const Input in{first, -1, Src::Finger, e->modifiers(), now};
-        if (begin && m_fingers.size() == 1) {
+    if (!m_touchBlocked && m_doc) {
+        if (begin && !m_fingers.isEmpty()) {
+            m_lead = m_fingers.first().id;
+            m_touchPos = m_fingers.first().pos;
             m_tapEnds = m_editor; // Tippen neben ein offenes Textfeld schließt nur dieses
             // Mit dem Auswahlwerkzeug darf auch der Finger Objekte schieben
-            const bool onSel = hasSelection() && selectionRect().adjusted(-24, -40, 24, 24).contains((first / dpr()).toPoint());
-            press(in, draws ? m_tools->tool() : onSel ? Tool::Select : Tool::Hand);
-        } else if (m_fingers.size() >= 2) {
-            if (newMax || m_pinchDist <= 0) {
-                if (m_action != Action::None && m_actionSrc == Src::Finger)
-                    cancelAction();
-                m_action = Action::None;
+            const bool onSel = hasSelection() && selectionRect().adjusted(-24, -40, 24, 24).contains((m_touchPos / k).toPoint());
+            press(input(), draws ? tool : onSel ? Tool::Select : Tool::Hand);
+            if (penWithin(1500) && (tool == Tool::Pen || tool == Tool::Eraser))
+                m_long.stop();
+        } else if (m_action == Action::Pan && m_actionSrc == Src::Finger) {
+            m_touchPos += steps ? sum / steps : QPointF();
+            // Eine ruhende Hand rutscht ein wenig, das bewegt das Papier noch nicht
+            const double slop = (m_resumed ? 0 : writer ? 40 : 8) * k;
+            if (m_touchTravel > 10 * k)
+                m_long.stop();
+            if (m_tools->twoFingerPan && m_fingers.size() < 2) {
+                m_last = input();
+            } else if (m_panning) {
+                move(input());
+            } else {
+                m_panning = m_touchTravel > slop;
+                m_last = input();
+                m_track = {{now, {}}};
             }
-            const auto v = m_fingers.values();
-            const QPointF mid = (v[0] + v[1]) / 2;
-            const double d = std::max(dist(v[0], v[1]), 1.0);
-            if (m_pinchDist > 0 && old.size() == m_fingers.size()) {
-                scrollBy(m_pinchMid - mid);
-                const double f = d / m_pinchDist;
-                if (std::abs(f - 1) > 0.0005)
-                    setScale(m_scale * f, mid);
-            }
-            m_pinchMid = mid;
-            m_pinchDist = d;
-        } else if (m_fingers.size() == 1) {
-            m_pinchDist = 0;
-            if (m_action != Action::None && m_actionSrc == Src::Finger)
-                move(in);
-            else if (m_maxFingers >= 2 && old.size() == 1) {
-                const QPointF p = m_fingers.cbegin().value();
-                scrollBy(old.cbegin().value() - p); // ein Finger blieb nach dem Zoomen liegen
-            }
+        } else if (m_action != Action::None && m_actionSrc == Src::Finger) {
+            m_touchPos += lead;
+            move(input());
         }
-        if (e->type() == QEvent::TouchEnd) {
-            const bool tap = m_touchClock.elapsed() < 260 && m_touchTravel < 12 * dpr();
-            if (m_action != Action::None && m_actionSrc == Src::Finger)
-                release(in);
-            if (tap && m_maxFingers == 2 && m_doc)
-                m_doc->undo();
-            else if (tap && m_maxFingers == 3 && m_doc)
-                m_doc->redo();
-            else if (tap && m_maxFingers == 1 && !draws) {
-                if (m_tapClock.isValid() && m_tapClock.elapsed() < 350 && dist(m_tapPos, first) < 40 * dpr()) {
-                    m_tapClock.invalidate();
-                    // Doppeltipp: Seitenbreite <-> vergrößert
-                    if (std::abs(m_scale - fitScale(false)) < 0.01 * m_scale)
-                        setScale(m_scale * 2, first);
-                    else
-                        fitWidth();
-                } else {
-                    m_tapClock.start();
-                    m_tapPos = first;
-                    if (m_tools->tool() == Tool::Select && m_doc && !m_editor) {
-                        const int i = pageAt(first, false);
-                        const ItemPtr it = i >= 0 ? itemAt(i, toPage(i, first), 10 * dpr() / m_scale) : nullptr;
-                        if (it)
-                            select(i, {it});
-                        else
-                            clearSelection();
-                    } else if (m_tools->tool() == Tool::Text && m_doc && !m_editor && !m_tapEnds) {
-                        if (const int i = pageAt(first, false); i >= 0)
-                            textAt(i, toPage(i, first));
+        if (m_fingers.size() >= 2) {
+            m_long.stop();
+            const Finger &a = m_fingers[0], &b = m_fingers[1];
+            // Unter 11 mm Abstand ist es eine breite Fingerkuppe, keine Zange
+            const double raw = dist(a.pos, b.pos), d = std::max(raw, 65 * k);
+            const bool settled = std::min(a.seen, b.seen) >= 3 || now - std::max(a.since, b.since) > 45;
+            // Ein Strich, der schon länger läuft, gehört dem Schreibfinger; der zweite ist die Hand
+            const bool writing = m_action == Action::Stroke && m_touchTravel > 40 * k && now - m_touchBegin > 300;
+            if (settled && raw > 65 * k && !writing && !(m_action == Action::Pan && m_actionSrc == Src::Finger))
+                pan();
+            if (m_action == Action::Pan) {
+                if (m_pinchDist <= 0 || m_pairA != a.id || m_pairB != b.id) {
+                    m_pairA = a.id;
+                    m_pairB = b.id;
+                    m_pinchDist = d;
+                    if (!m_zooming)
+                        m_pinchStart = d;
+                } else if (!m_zooming) {
+                    // Erst zoomen, wenn die Finger das deutlich wollen. Kommt einer mitten im Wischen dazu, war es eher Zufall.
+                    const bool again = m_zoomEnd && now - m_zoomEnd < 400;
+                    const double slop = (again ? 6 : writer || (m_touchTravel > 40 * k && b.since - m_touchBegin > 90) ? 34 : 12) * k;
+                    if (settled && std::abs(d - m_pinchStart) > slop) {
+                        m_zooming = m_zoomed = m_panning = true;
+                        m_touchTap = false;
+                        m_pinchDist = m_pinchStart + std::copysign(slop, d - m_pinchStart); // von dort an zählt jeder Punkt
+                    } else {
+                        m_pinchDist = d;
                     }
+                }
+                if (m_zooming) {
+                    const double f = d / m_pinchDist;
+                    if (f > 0.65 && f < 1.55 && std::abs(f - 1) > 0.0005)
+                        setScale(m_scale * f, (a.pos + b.pos) / 2);
+                    m_pinchDist = d;
                 }
             }
         }
     }
+    const bool leadGone = gone.contains(m_lead), pairGone = gone.contains(m_pairA) || gone.contains(m_pairB);
+    m_fingers.removeIf([&](const Finger &f) { return gone.contains(f.id); });
     if (e->type() == QEvent::TouchEnd) {
+        if (!m_touchBlocked && m_doc)
+            touchEnded(input(), draws);
+        if (m_panning || m_zoomed)
+            m_gestureEnd = now;
         m_fingers.clear();
         m_pinchDist = 0;
-        m_touchBlocked = false;
+        m_touchBlocked = m_zooming = false;
+        return;
     }
+    if (pairGone) {
+        if (m_zooming)
+            m_zoomEnd = now;
+        m_pinchDist = 0;
+        m_zooming = false;
+        if (m_zoomed)
+            m_track = {{now, {}}};
+    }
+    if (leadGone && !m_fingers.isEmpty() && !m_touchBlocked && m_doc) {
+        // Der führende Finger ist weg, ein anderer liegt noch: Zeichnung abschließen, dann rollen
+        m_lead = m_fingers.first().id;
+        if (m_action != Action::Pan) {
+            if (m_action != Action::None && m_actionSrc == Src::Finger)
+                release(input());
+            pan();
+        }
+    }
+}
+
+void Canvas::touchEnded(const Input &in, bool draws)
+{
+    const double k = dpr();
+    const Tool t = m_tools->tool();
+    // Gleich nach dem Schreiben ist eine kurze Berührung die Hand, kein Tipp
+    const bool palm = penWithin(1000) && (m_maxFingers > 1 || t == Tool::Pen || t == Tool::Eraser);
+    const bool tap = m_touchTap && !palm && !m_zoomed && in.time - m_touchBegin < 260 && m_touchTravel < 12 * k;
+    if (m_action == Action::Pan && m_actionSrc == Src::Finger) {
+        m_long.stop();
+        m_action = Action::None;
+        // Nach dem Zoomen heben die Finger nacheinander ab, das ist kein Wischen
+        if (m_panning && (!m_zoomed || in.time - m_zoomEnd > 180) && !m_zooming)
+            startFling(in.time);
+        if (m_touchTravel > 60 * k && m_maxFingers == 1 && !penClock().isValid() && (t == Tool::Pen || t == Tool::Eraser))
+            emit fingerOnlyScrolls();
+    } else if (m_action != Action::None && m_actionSrc == Src::Finger) {
+        release(in);
+    }
+    const quint64 before = std::exchange(m_tapEnd, 0);
+    if (!tap)
+        return;
+    if (m_maxFingers == 2)
+        return m_doc->undo();
+    if (m_maxFingers == 3)
+        return m_doc->redo();
+    if (m_maxFingers != 1 || draws)
+        return;
+    if (addButton().contains(in.pos)) {
+        emit addPageRequested();
+        return;
+    }
+    const int i = pageAt(in.pos, false);
+    const QPointF pt = i >= 0 ? toPage(i, in.pos) : QPointF();
+    // Verliert der Bildschirm einen ruhenden Finger kurz, ist die Pause kürzer als zwischen zwei Tippern
+    const quint64 gap = m_touchBegin - before;
+    if (before && gap > 75 && gap < 330 && dist(m_tapPos, in.pos) < 32 * k) {
+        // Doppeltipp: Seitenbreite <-> vergrößert
+        const bool atFit = std::abs(m_scale - fitScale(false)) < 0.01 * m_scale;
+        glide([&] {
+            if (atFit)
+                setScale(m_scale * 2, in.pos);
+            else
+                fitWidth();
+        });
+        return;
+    }
+    m_tapPos = in.pos;
+    if (t == Tool::Select && !m_editor) {
+        // Der zweite Tipp auf dasselbe Objekt schreibt hinein, er zoomt nicht
+        const ItemPtr it = i >= 0 ? itemAt(i, pt, 10 * k / m_scale) : nullptr;
+        if (it)
+            return select(i, {it});
+        clearSelection();
+    } else if (t == Tool::Text) {
+        if (!m_editor && !m_tapEnds && i >= 0)
+            textAt(i, pt);
+        return;
+    } else if (t == Tool::Shape && writeInShape(i, pt)) {
+        return;
+    }
+    if (!followLink(in.pos))
+        m_tapEnd = in.time;
 }
 
 // ================================================================ Suche

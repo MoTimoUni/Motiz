@@ -1,6 +1,7 @@
 #include "Sync.h"
 
 #include "Document.h"
+#include "Platform.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -14,6 +15,9 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 static const QString kMarker = QStringLiteral(".notizblatt-abgleich");
 static const QString kTrash = QStringLiteral("Papierkorb");
@@ -76,8 +80,8 @@ static bool copyAtomic(const QString &from, const QString &to, QString *err)
         QFile::remove(tmp);
         return false;
     }
-    // rename(2) ersetzt atomar; QFile::rename überschreibt nicht, daher std::rename
-    if (std::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(to).constData()) != 0) {
+    // QFile::rename überschreibt nicht
+    if (!sys::replaceFile(tmp, to)) {
         *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
         QFile::remove(tmp);
         return false;
@@ -144,6 +148,9 @@ private:
 
 // ---------------------------------------------------------------- rclone
 
+static const QString kNoLogin = QStringLiteral("Noch nicht bei pCloud angemeldet");
+static const QString kOldLogin = QStringLiteral("Die Anmeldung bei pCloud ist abgelaufen");
+
 class RcloneBackend : public SyncBackend {
 public:
     RcloneBackend(QString r, QString prog) : remote(std::move(r)), program(std::move(prog)) {}
@@ -185,7 +192,7 @@ public:
         const QString tmp = t.path() + "/" + kTmp + t.fileName();
         if (!run({"copyto", remote + "/" + rel, tmp}, nullptr, err))
             return false;
-        if (std::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(to).constData()) != 0) {
+        if (!sys::replaceFile(tmp, to)) {
             *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
             return false;
         }
@@ -221,7 +228,7 @@ private:
         QProcess p;
         p.start(program, QStringList{"--contimeout", "15s", "--timeout", "60s", "--retries", "2"} + args);
         if (!p.waitForStarted(5000)) {
-            *err = QStringLiteral("rclone ist nicht installiert.");
+            *err = sys::rcloneMissing();
             return false;
         }
         if (!p.waitForFinished(10 * 60 * 1000)) {
@@ -233,6 +240,10 @@ private:
             *code = p.exitCode();
         if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
             const QString e = QString::fromUtf8(p.readAllStandardError()).trimmed();
+            if (const QString l = loginProblem(e); !l.isEmpty()) {
+                *err = l;
+                return false;
+            }
             *err = e.contains("dial tcp") || e.contains("no such host") ? QStringLiteral("Keine Verbindung zu pCloud.")
                                                                       : e.section(u'\n', -1).left(200);
             return false;
@@ -244,6 +255,17 @@ private:
     QString remote, program;
 };
 } // namespace
+
+QString loginProblem(const QString &e)
+{
+    if (e.contains("didn't find section in config file"))
+        return kNoLogin;
+    // 1000/2000: Anmeldung nötig oder fehlgeschlagen, 2094: Zugang ungültig
+    if (e.contains("access_token") || e.contains("Log in required") || e.contains("Log in failed") || e.contains("empty token found") ||
+        e.contains("couldn't fetch token"))
+        return kOldLogin;
+    return {};
+}
 
 std::unique_ptr<SyncBackend> folderBackend(const QString &root) { return std::make_unique<FolderBackend>(root); }
 std::unique_ptr<SyncBackend> rcloneBackend(const QString &remote, const QString &program)
@@ -442,8 +464,31 @@ SyncConfig SyncConfig::load()
     SyncConfig c;
     c.mode = Mode(std::clamp(s.value("sync/mode").toInt(), 0, 2));
     c.folder = s.value("sync/folder").toString();
-    c.remote = s.value("sync/remote").toString();
+    if (!c.folder.isEmpty()) // leer bleibt leer: dann ist noch nichts gewählt
+        c.folder = folderFor(c.folder, findPCloudDrive());
+    c.remote = remoteFor(s.value("sync/remote").toString().section(u':', 1));
     return c;
+}
+
+QString SyncConfig::remoteFor(const QString &path)
+{
+    QStringList parts;
+    for (const QString &p : path.split(u'/', Qt::SkipEmptyParts))
+        if (const QString t = p.trimmed(); !t.isEmpty() && t != "." && t != "..")
+            parts << t;
+    const QString p = parts.join(u'/');
+    // Nur den Sammelordner genannt: dort liegen auch andere Programme, also eigener Ordner darin
+    return "notizblatt-pcloud:" + (p.isEmpty() || p == defaultPath().section(u'/', 0, 0) ? defaultPath() : p);
+}
+
+QString SyncConfig::folderFor(const QString &picked, const QString &drive)
+{
+    if (drive.isEmpty())
+        return picked;
+    const QString root = QDir::cleanPath(drive), p = QDir::cleanPath(picked);
+    // cleanPath auch danach: Ein Laufwerk heißt unter Windows "P:/", schon mit Schrägstrich
+    return picked.isEmpty() || p == root || p == QDir::cleanPath(root + "/" + defaultPath().section(u'/', 0, 0))
+               ? QDir::cleanPath(root + "/" + defaultPath()) : picked;
 }
 
 void SyncConfig::save() const
@@ -456,12 +501,28 @@ void SyncConfig::save() const
 
 QString findPCloudDrive()
 {
-    for (const QString &p : {QDir::homePath() + "/pCloudDrive", QDir::homePath() + "/pcloud", QDir::homePath() + "/pCloud Drive"})
+    const QString home = sys::home();
+    for (const QString &p : {home + "/pCloudDrive", home + "/pcloud", home + "/pCloud Drive"})
         if (QFileInfo(p).isDir())
             return p;
+#ifdef Q_OS_WIN
+    // Das pCloud-Programm hängt ein eigenes Laufwerk ein, meist P:. Netzlaufwerke nicht anfassen: Ist eines gerade
+    // nicht erreichbar, hinge die Oberfläche.
+    wchar_t root[] = L"A:\\";
+    for (DWORD drives = GetLogicalDrives(); drives; drives >>= 1, ++root[0]) {
+        wchar_t label[MAX_PATH + 1] = {}, fs[MAX_PATH + 1] = {};
+        if (!(drives & 1) || (GetDriveTypeW(root) == DRIVE_REMOTE && root[0] != L'P') ||
+            !GetVolumeInformationW(root, label, MAX_PATH, nullptr, nullptr, nullptr, fs, MAX_PATH))
+            continue;
+        if (QString::fromWCharArray(label).contains("pcloud", Qt::CaseInsensitive) ||
+            QString::fromWCharArray(fs).contains("pcloud", Qt::CaseInsensitive))
+            return QChar(root[0]) + QStringLiteral(":/");
+    }
+#else
     for (const QStorageInfo &v : QStorageInfo::mountedVolumes())
         if (v.rootPath().contains("pcloud", Qt::CaseInsensitive))
             return v.rootPath();
+#endif
     return {};
 }
 
@@ -477,6 +538,11 @@ SyncService::SyncService(QObject *parent) : QObject(parent)
 
 SyncService::~SyncService()
 {
+    if (m_login) {
+        m_login->disconnect(this);
+        m_login->kill();
+        m_login->waitForFinished(1000);
+    }
     if (m_thread) {
         *m_cancel = true;
         m_thread->wait(8000);
@@ -493,14 +559,52 @@ void SyncService::reload()
         m_message = tr("Kein pCloud-Abgleich eingerichtet");
         emit stateChanged();
     } else {
+        // Der Sammelordner für Programme fehlt, solange kein anderes ihn angelegt hat. Nur auf dem echten Laufwerk anlegen,
+        // nicht im leeren Einhängepunkt.
+        if (const QString drive = findPCloudDrive(); m_cfg.mode == SyncConfig::Folder && !drive.isEmpty() &&
+            m_cfg.folder == SyncConfig::folderFor({}, drive) && QStorageInfo(drive).rootPath() == drive)
+            QDir().mkpath(QFileInfo(m_cfg.folder).path());
         m_periodic.start();
         syncNow();
     }
 }
 
+void SyncService::login()
+{
+    if (m_login)
+        return;
+    m_login = new QProcess(this);
+    const auto end = [this](const QString &text, bool ok) {
+        m_login->deleteLater();
+        m_login = nullptr;
+        emit loginChanged(text);
+        if (ok)
+            reload();
+    };
+    connect(m_login, &QProcess::finished, this, [=](int code, QProcess::ExitStatus st) {
+        const bool ok = code == 0 && st == QProcess::NormalExit;
+        end(ok ? tr("Angemeldet.") : tr("Anmeldung nicht abgeschlossen. Bitte noch einmal versuchen."), ok);
+    });
+    connect(m_login, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            end(sys::rcloneMissing(), false);
+    });
+    // rclone öffnet den Browser selbst und legt den Zugang in seiner eigenen Konfiguration ab
+    m_login->setStandardInputFile(QProcess::nullDevice());
+    m_login->start(program, {"config", "create", "notizblatt-pcloud", "pcloud"});
+    if (m_login)
+        emit loginChanged(tr("Warte auf die Anmeldung im Browser. Du kannst die Einstellungen solange schließen."));
+}
+
+void SyncService::cancelLogin()
+{
+    if (m_login)
+        m_login->kill();
+}
+
 void SyncService::syncSoon()
 {
-    if (m_cfg.mode != SyncConfig::Off)
+    if (m_cfg.mode != SyncConfig::Off && m_state != NeedLogin)
         m_soon.start();
 }
 
@@ -523,8 +627,8 @@ void SyncService::syncNow()
                                                                     QCryptographicHash::Sha1).toHex().left(12));
     m_cancel = std::make_shared<std::atomic_bool>(false);
     const auto cancel = m_cancel;
-    m_thread = QThread::create([this, cfg, root, data, id, cancel] {
-        const auto be = cfg.mode == SyncConfig::Folder ? folderBackend(cfg.folder) : rcloneBackend(cfg.remote);
+    m_thread = QThread::create([this, cfg, root, data, id, cancel, prog = program] {
+        const auto be = cfg.mode == SyncConfig::Folder ? folderBackend(cfg.folder) : rcloneBackend(cfg.remote, prog);
         const SyncResult r = syncOnce(root, *be, data + "/abgleich-" + id + ".json", data + "/Papierkorb", false, cancel.get());
         QMetaObject::invokeMethod(this, [this, r] { finished(r); });
     });
@@ -539,6 +643,12 @@ void SyncService::finished(const SyncResult &r)
     if (r.ok) {
         m_state = Idle;
         m_message = tr("Mit pCloud abgeglichen um %1").arg(QTime::currentTime().toString("HH:mm"));
+    } else if (r.error == kNoLogin || r.error == kOldLogin) {
+        // Kein Fehler, sondern ein fehlender Schritt: nicht alle zwei Minuten neu versuchen
+        m_state = NeedLogin;
+        m_message = r.error;
+        m_periodic.stop();
+        m_again = false;
     } else {
         m_state = Error;
         m_message = r.error;

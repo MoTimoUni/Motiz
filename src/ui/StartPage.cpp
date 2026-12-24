@@ -3,6 +3,7 @@
 #include "Panels.h"
 #include "Theme.h"
 #include "core/Document.h"
+#include "core/Platform.h"
 #include "core/Sync.h"
 
 #include <QBoxLayout>
@@ -121,7 +122,7 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     m_newFolder = new IconButton("newfolder", tr("Neuer Ordner"));
     connect(m_newFolder, &QAbstractButton::clicked, this, [this] {
         Sheet::ask(this, tr("Neuer Ordner"), {}, {}, tr("Anlegen"), [this](const QString &t) {
-            const QString n = t.trimmed().replace('/', '-');
+            const QString n = sys::safeName(t);
             if (!n.isEmpty() && !QDir(m_dir[m_tab]).mkdir(n))
                 emit message(tr("Der Ordner konnte nicht angelegt werden."));
             fill();
@@ -181,7 +182,21 @@ void StartPage::paintEvent(QPaintEvent *)
     p.fillRect(rect(), theme::colors().bar);
 }
 
-QString StartPage::targetFolder() const { return m_tab == 0 || m_dir[m_tab].isEmpty() ? paths::library() : m_dir[m_tab]; }
+QString StartPage::targetFolder() const
+{
+    if (m_tab == 0 || m_dir[m_tab].isEmpty())
+        return paths::library();
+    // Nur bis zur obersten Ebene von pCloud geblättert heißt: kein Ordner gewählt. Dort soll nichts lose herumliegen.
+    if (const QString drive = findPCloudDrive(); m_tab == 2 && !drive.isEmpty() && QDir::cleanPath(m_dir[2]) == QDir::cleanPath(drive)) {
+        if (SyncConfig::load().mode != SyncConfig::Off)
+            return paths::library(); // der Abgleich bringt sie an den richtigen Ort
+        const QString d = SyncConfig::folderFor({}, drive);
+        return QDir().mkpath(d) ? d : paths::library();
+    }
+    // Gelöschter oder schreibgeschützter Ordner: dort ließe sich die Notiz nie speichern
+    const QFileInfo dir(m_dir[m_tab]);
+    return dir.isDir() && dir.isWritable() ? m_dir[m_tab] : paths::library();
+}
 
 void StartPage::setTab(int t)
 {
@@ -197,7 +212,7 @@ void StartPage::setTab(int t)
 void StartPage::reveal(const QString &path)
 {
     const QString dir = QFileInfo(path).path(), lib = paths::library();
-    if (dir != lib && !dir.startsWith(lib + "/") && !(!m_dir[2].isEmpty() && dir.startsWith(m_dir[2])))
+    if (dir != lib && !sys::under(dir, lib) && !(!m_dir[2].isEmpty() && dir.startsWith(m_dir[2])))
         return FilePicker::choose(this, FilePicker::Pdf, tr("PDF öffnen"), dir, [this](const QString &f) { emit openFile(f); }), void();
     m_tab = dir.startsWith(lib) ? 1 : 2;
     m_dir[m_tab] = dir;
@@ -255,7 +270,9 @@ void StartPage::fill()
     m_grid->setFiles(files);
     m_grid->setVisible(!files.isEmpty());
     m_empty->setVisible(files.isEmpty());
-    m_empty->setText(m_tab == 2 && dir.isEmpty() ? tr("pCloud Drive ist hier nicht eingehängt.\nIn den Einstellungen kannst du pCloud verbinden.")
+    m_empty->setText(m_tab == 2 && dir.isEmpty() && s.mode == SyncConfig::Rclone
+                         ? tr("Deine Notizen werden direkt mit pCloud abgeglichen und stehen unter „Meine Notizen“.")
+                     : m_tab == 2 && dir.isEmpty() ? tr("pCloud Drive ist hier nicht eingehängt.\nIn den Einstellungen kannst du pCloud verbinden.")
                      : !filter.isEmpty()         ? tr("Nichts gefunden.")
                                                  : tr("Noch nichts hier. Tippe oben ein Papier an oder öffne eine PDF."));
 }
@@ -269,7 +286,7 @@ void StartPage::menu(const QString &path, const QRect &part)
         l << MenuItem{"pen", tr("Öffnen"), [=, this] { emit openFile(path); }};
     l << MenuItem{"rename", tr("Umbenennen"), [=, this] {
         Sheet::ask(this, tr("Umbenennen"), {}, dir ? f.fileName() : f.completeBaseName(), tr("Umbenennen"), [=, this](const QString &t) {
-            const QString n = t.trimmed().replace('/', '-'), to = f.path() + "/" + n + (dir ? "" : ".pdf");
+            const QString n = sys::safeName(t), to = f.path() + "/" + n + (dir ? "" : ".pdf");
             if (n.isEmpty() || to == path)
                 return;
             if (QFileInfo::exists(to) || !QFile::rename(path, to))

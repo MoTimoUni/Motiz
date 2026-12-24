@@ -102,9 +102,11 @@ private slots:
         const QPointF mid = u.c()->mapFromPage(0, {0, 0});
         for (int k = 1; k <= 10; ++k)
             QTest::touchEvent(u.c(), u.finger()).move(1, QPoint(400 - 10 * k, 400), u.c()).move(2, QPoint(600 + 10 * k, 400), u.c());
-        QVERIFY2(std::abs(u.c()->zoomPercent() / z - 2) < 0.05, qPrintable(QString::number(u.c()->zoomPercent() / z)));
+        // Die ersten Punkte Weg zählen noch nicht als Zoomen
+        const double f = u.c()->zoomPercent() / z;
+        QVERIFY2(f > 1.75 && f < 2.01, qPrintable(QString::number(f)));
         // Punkt zwischen den Fingern bleibt stehen
-        const QPointF expected = QPointF(500, 400) + (mid - QPointF(500, 400)) * 2;
+        const QPointF expected = QPointF(500, 400) + (mid - QPointF(500, 400)) * f;
         QVERIFY(QLineF(u.c()->mapFromPage(0, {0, 0}), expected).length() < 8);
         QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(300, 400), u.c()).release(2, QPoint(700, 400), u.c());
         QCOMPARE(u.items(), 0);
@@ -112,7 +114,7 @@ private slots:
         u.c()->fitWidth();
         u.draw({{100, 100}, {150, 100}});
         QCOMPARE(u.items(), 1);
-        waitPenIdle();
+        QTest::qWait(1050); // gleich nach dem Schreiben wäre es der Handballen
         QTest::touchEvent(u.c(), u.finger()).press(1, QPoint(400, 400), u.c()).press(2, QPoint(500, 400), u.c());
         QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(400, 400), u.c()).release(2, QPoint(500, 400), u.c());
         QCOMPARE(u.items(), 0);

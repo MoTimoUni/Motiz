@@ -56,7 +56,7 @@ SelectionBar::SelectionBar(Canvas *canvas, QWidget *stage, QWidget *window) : Su
     });
     connect(m_font, &ValueSlider::changed, this, [this](double v) {
         m_c->modifySelection([v](Item &i) {
-            if (i.type == ItemType::Text || i.type == ItemType::Table)
+            if (i.type == ItemType::Text || i.type == ItemType::Table || !i.text.isEmpty())
                 i.fontSize = v;
         });
     });
@@ -178,13 +178,13 @@ void SelectionBar::refresh()
     for (const ItemPtr &i : s) {
         width |= i->type == ItemType::Stroke || i->type == ItemType::Shape || i->type == ItemType::Table;
         fill |= (i->type == ItemType::Shape && !isLineShape(i->shape)) || i->type == ItemType::Text || i->type == ItemType::Table;
-        font |= i->type == ItemType::Text || i->type == ItemType::Table;
+        font |= i->type == ItemType::Text || i->type == ItemType::Table || !i->text.isEmpty();
         color |= i->type != ItemType::Image && i->type != ItemType::PdfClip;
     }
     const bool table = s.size() == 1 && first->type == ItemType::Table;
     m_table->setVisible(table);
     m_styleBtn->setDot(color ? QColor(first->color.rgb()) : QColor());
-    m_edit->setVisible(s.size() == 1 && (table || first->type == ItemType::Text));
+    m_edit->setVisible(s.size() == 1 && (table || first->type == ItemType::Text || holdsText(*first)));
     m_color->setVisible(color);
     m_fillBox->setVisible(fill);
     m_width->setVisible(width);

@@ -1,0 +1,24 @@
+#include <winver.h>
+IDI_ICON1 ICON "notizblatt.ico"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION NB_RC_VERSION
+PRODUCTVERSION NB_RC_VERSION
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040704B0"
+    BEGIN
+      VALUE "FileDescription", "Notizblatt"
+      VALUE "ProductName", "Notizblatt"
+      VALUE "FileVersion", NB_RC_TEXT
+      VALUE "ProductVersion", NB_RC_TEXT
+      VALUE "OriginalFilename", "notizblatt.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x407, 1200
+  END
+END

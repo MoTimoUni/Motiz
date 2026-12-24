@@ -2,9 +2,11 @@
 
 #include "Bars.h"
 #include "Files.h"
+#include "Frame.h"
 #include "Keyboard.h"
 #include "Theme.h"
 #include "core/Document.h"
+#include "core/Platform.h"
 
 #include <QDir>
 #include <QHBoxLayout>
@@ -111,6 +113,12 @@ void Settings::writing(QVBoxLayout *v, ToolState *t)
     connect(press, &ValueSlider::changed, this, [t](double x) { t->pressureGamma = x; t->changed(); });
     v->addWidget(press);
     sw(tr("Formen begradigen"), tr("Am Ende eines Strichs kurz stillhalten macht daraus eine saubere Form."), t->holdToShape, [t](bool on) { t->holdToShape = on; t->changed(); });
+    v->addWidget(heading(tr("Papier verschieben mit")));
+    auto *pan = new Segments({tr("Einem Finger"), tr("Zwei Fingern")}, t->twoFingerPan);
+    pan->setObjectName("pan-fingers");
+    connect(pan, &Segments::changed, this, [t](int i) { t->twoFingerPan = i == 1; t->changed(); });
+    v->addWidget(pan);
+    v->addWidget(dimLabel(tr("Mit zwei Fingern kann der aufgelegte Handballen nichts mehr verschieben.")));
     sw(tr("Mit dem Finger zeichnen"), tr("Sonst rollt ein Finger das Papier und nur der Stift schreibt."), t->fingerDraws, [t](bool on) { t->fingerDraws = on; t->changed(); });
     sw(tr("Bildschirmtastatur"), tr("Erscheint, wenn du ein Textfeld mit Stift oder Finger antippst."), Keyboard::enabled(), [](bool on) { Keyboard::setEnabled(on); });
 }
@@ -158,6 +166,10 @@ void Settings::look(QVBoxLayout *v)
         QSettings().setValue("wheel/visible", on);
         emit wheelVisible(on);
     });
+    sw(tr("Große Fensterknöpfe"), tr("Fenster ablegen, verkleinern und schließen direkt in der Kopfzeile. Aus: Rahmen von KDE."), frame::own(), [this](bool on) {
+        frame::setOwn(on);
+        emit frameChanged();
+    });
     sw(tr("Bewegungen"), tr("Menüs und Karten gleiten herein."), QSettings().value("animations", true).toBool(), [](bool on) { QSettings().setValue("animations", on); });
 }
 
@@ -188,7 +200,7 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     auto *fw = new QWidget;
     auto *fl = new QVBoxLayout(fw);
     fl->setContentsMargins(0, 0, 0, 0);
-    const auto folder = std::make_shared<QString>(cfg.folder.isEmpty() && !drive.isEmpty() ? drive + "/Notizblatt" : cfg.folder);
+    const auto folder = std::make_shared<QString>(SyncConfig::folderFor(cfg.folder, drive));
     auto *fb = new TextButton(folder->isEmpty() ? tr("Ordner wählen") : shortPath(*folder), TextButton::Tonal, "cloud");
     fb->setLeft(true);
     fl->addWidget(fb);
@@ -200,15 +212,17 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     auto *rl = new QVBoxLayout(rw);
     rl->setContentsMargins(0, 0, 0, 0);
     auto *rr = new QHBoxLayout;
-    auto *remote = new QLineEdit(cfg.remote.isEmpty() ? "Notizblatt" : cfg.remote.section(':', 1));
-    remote->setPlaceholderText(tr("Ordner in deiner pCloud"));
+    auto *remote = new QLineEdit(cfg.remotePath());
+    remote->setObjectName("cloud-path");
+    remote->setPlaceholderText(SyncConfig::defaultPath());
     auto *login = new TextButton(tr("Bei pCloud anmelden"), TextButton::Primary);
     rr->addWidget(remote, 1);
     rr->addWidget(login);
     rl->addLayout(rr);
-    auto *info = dimLabel(QStandardPaths::findExecutable("rclone").isEmpty()
-                              ? tr("Dafür wird das Paket „rclone“ gebraucht: sudo apt install rclone")
+    auto *info = dimLabel(QStandardPaths::findExecutable(sync->program).isEmpty()
+                              ? sys::rcloneMissing()
                               : tr("Beim Anmelden öffnet sich dein Browser. Notizblatt sieht dein Passwort nicht."));
+    rl->addWidget(dimLabel(tr("Ordner in deiner pCloud. Leer heißt: %1").arg(SyncConfig::defaultPath())));
     rl->addWidget(info);
     v->addWidget(rw);
     auto *sw = new QWidget;
@@ -233,15 +247,16 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
         SyncConfig c;
         c.mode = SyncConfig::Mode(mode->value());
         c.folder = *folder;
-        c.remote = "notizblatt-pcloud:" + remote->text().trimmed();
+        c.remote = SyncConfig::remoteFor(remote->text());
+        remote->setText(c.remotePath());
         if (c.mode == SyncConfig::Folder && c.folder.isEmpty())
             c.mode = SyncConfig::Off;
         c.save();
     };
     const auto pickFolder = [=, this] {
         FilePicker::choose(this, FilePicker::Folder, tr("pCloud-Ordner wählen"), QFileInfo(*folder).isDir() ? *folder : drive, [=](const QString &d) {
-            *folder = d;
-            fb->setText(shortPath(d));
+            *folder = SyncConfig::folderFor(d, drive); // das ganze Laufwerk gewählt: eigener Ordner darin
+            fb->setText(shortPath(*folder));
             store();
             sync->reload();
         });
@@ -250,43 +265,26 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     connect(mode, &Segments::changed, this, [=](int i) {
         show(i);
         store();
-        // Beim direkten Weg erst nach der Anmeldung loslegen
-        if (i != SyncConfig::Rclone)
-            sync->reload();
+        sync->reload(); // fehlt die Anmeldung noch, sagt der Dienst das
     });
     connect(now, &QAbstractButton::clicked, this, [=] {
         store();
         sync->reload();
     });
     connect(remote, &QLineEdit::editingFinished, this, store);
-    connect(login, &QAbstractButton::clicked, this, [=, this] {
-        if (m_login)
-            return;
-        m_login = new QProcess(this);
-        login->setEnabled(false);
+    const auto loginText = [=] { login->setText(sync->loggingIn() ? tr("Abbrechen") : tr("Bei pCloud anmelden")); };
+    loginText();
+    if (sync->loggingIn())
         info->setText(tr("Warte auf die Anmeldung im Browser …"));
-        connect(m_login, &QProcess::finished, this, [=, this](int code) {
-            login->setEnabled(true);
-            m_login->deleteLater();
-            m_login = nullptr;
-            if (code == 0) {
-                info->setText(tr("Angemeldet."));
-                store();
-                sync->reload();
-            } else {
-                info->setText(tr("Anmeldung nicht abgeschlossen. Bitte noch einmal versuchen."));
-            }
-        });
-        connect(m_login, &QProcess::errorOccurred, this, [=, this](QProcess::ProcessError e) {
-            if (e == QProcess::FailedToStart) {
-                m_login->deleteLater();
-                m_login = nullptr;
-                login->setEnabled(true);
-                info->setText(tr("rclone fehlt. Installieren mit: sudo apt install rclone"));
-            }
-        });
-        // rclone öffnet den Browser selbst und legt den Zugang in seiner eigenen Konfiguration ab
-        m_login->start("rclone", {"config", "create", "notizblatt-pcloud", "pcloud"});
+    connect(sync, &SyncService::loginChanged, info, [=](const QString &t) {
+        info->setText(t);
+        loginText();
+    });
+    connect(login, &QAbstractButton::clicked, this, [=] {
+        if (sync->loggingIn())
+            return sync->cancelLogin();
+        store();
+        sync->login();
     });
 }
 

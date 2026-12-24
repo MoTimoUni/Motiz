@@ -191,7 +191,7 @@ public:
         setBare();
         setEnabled(i.enabled);
         setObjectName("menu-" + i.icon);
-        setFixedHeight(i.sub.isEmpty() ? 48 : 58);
+        setFixedHeight(i.sub.isEmpty() ? 52 : 62);
     }
     QSize sizeHint() const override
     {

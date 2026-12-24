@@ -1,6 +1,7 @@
 #include "Theme.h"
 
 #include "Widgets.h"
+#include "core/Platform.h"
 
 #include <QApplication>
 #include <QGraphicsOpacityEffect>
@@ -151,6 +152,7 @@ void load()
 
 QFont font(int px, int weight)
 {
+    sys::loadFonts();
     QFont f(QStringList{"Inter", "Noto Sans", "Segoe UI"});
     f.setPixelSize(px);
     f.setWeight(QFont::Weight(weight));

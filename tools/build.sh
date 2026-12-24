@@ -5,9 +5,21 @@ set -eo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${NB_WORK:-$HOME/notizblatt}"
 mkdir -p "$WORK/src"
-rsync -a --delete --exclude .git "$SRC/" "$WORK/src/"
+# Nach Inhalt vergleichen und keine Zeitstempel übernehmen: sonst gilt eine Datei, die während eines laufenden Baus
+# geändert wurde, beim nächsten Mal als schon übersetzt.
+rsync -rlpD --checksum --delete --exclude .git --exclude paket "$SRC/" "$WORK/src/"
 [ -f "$WORK/build/build.ninja" ] || cmake -G Ninja -S "$WORK/src" -B "$WORK/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
-if cmake --build "$WORK/build" -- "${@:-all}" >"$WORK/build.log" 2>&1; then
+# Auf Geräten mit wenig Speicher nicht alles gleichzeitig übersetzen (je Compiler rund 1 GB) und den Bau
+# einsperren: Wird es trotzdem eng, bricht nur er ab und nicht ein anderes offenes Programm.
+FREI=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+JOBS=$(( (FREI - 400) / 1000 )); KERNE=$(nproc)
+[ "$JOBS" -gt "$KERNE" ] && JOBS=$KERNE; [ "$JOBS" -lt 1 ] && JOBS=1
+JOBS="${NB_JOBS:-$JOBS}"
+LIMIT=()
+if systemd-run --user --scope -q true 2>/dev/null; then
+  LIMIT=(systemd-run --user --scope -q -p MemoryMax=$(( FREI > 1500 ? FREI - 300 : 1200 ))M -p MemorySwapMax=2G nice -n 10)
+fi
+if "${LIMIT[@]}" cmake --build "$WORK/build" -- -j "$JOBS" "${@:-all}" >"$WORK/build.log" 2>&1; then
   grep -A6 'warning:' "$WORK/build.log" | head -60 || true
   echo "BAU OK"
 else

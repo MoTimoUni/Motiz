@@ -51,6 +51,8 @@ PageGrid::PageGrid(Canvas *c, bool wide, QWidget *parent) : QWidget(parent), m_c
         }
     });
     connect(&c->tiles(), &TileRenderer::previewReady, this, qOverload<>(&QWidget::update));
+    // Seitenleiste und Übersicht hören beide selbst zu, sonst zeigt eine von beiden Seiten, die es nicht mehr gibt
+    connect(c, &Canvas::pagesChanged, this, &PageGrid::reset);
     connect(c, &Canvas::currentPageChanged, this, [this](int p) {
         update();
         if (isVisible() && m_press < 0)
@@ -70,6 +72,11 @@ void PageGrid::reset()
     if (m_sel.isEmpty())
         m_select = false;
     m_scaled.clear();
+    // Ein laufendes Ziehen meint vielleicht eine Seite, die es nicht mehr gibt
+    m_hold.stop();
+    m_edge.stop();
+    m_press = m_gap = -1;
+    m_lift = m_moved = false;
     layoutPages();
     scrollTo(m_off);
     emit selectionChanged();
@@ -141,6 +148,8 @@ void PageGrid::setSelecting(bool on)
 
 void PageGrid::selectAll()
 {
+    if (!m_c->document())
+        return;
     m_select = true;
     for (const PagePtr &p : m_c->document()->state().pages)
         m_sel << p->id;
@@ -409,7 +418,7 @@ Sidebar::Sidebar(Canvas *canvas, QWidget *parent) : QWidget(parent), m_c(canvas)
     m_count->setObjectName("heading");
     sh->addWidget(m_count, 1);
     auto *ok = new TextButton(tr("Fertig"), TextButton::Tonal);
-    ok->setHeightPx(38);
+    ok->setHeightPx(46);
     sh->addWidget(ok);
     pl->addWidget(m_selHead);
     m_selHead->hide();
@@ -473,7 +482,7 @@ Sidebar::Sidebar(Canvas *canvas, QWidget *parent) : QWidget(parent), m_c(canvas)
     hits->addWidget(m_info, 1);
     for (const int step : {-1, 1}) {
         auto *b = new IconButton(step < 0 ? "up" : "down", step < 0 ? tr("Voriger Treffer") : tr("Nächster Treffer"));
-        b->setSize(44, 22);
+        b->setSize(48, 24);
         connect(b, &QAbstractButton::clicked, this, [this, step] {
             if (m_results->count())
                 m_results->setCurrentRow((m_results->currentRow() + step + m_results->count()) % m_results->count());
@@ -526,10 +535,6 @@ void Sidebar::setDocument(Document *doc)
     m_outline->clear();
     if (!doc)
         return;
-    connect(doc, &Document::structureChanged, m_pages, [this, doc] {
-        if (m_c->document() == doc)
-            m_pages->reset();
-    });
     if (doc->state().primary) {
         QVector<QTreeWidgetItem *> stack;
         int n = 0;

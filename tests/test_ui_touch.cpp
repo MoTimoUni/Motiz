@@ -27,6 +27,9 @@ class TestUiTouch : public QObject {
             }
         }
     }
+    static void press(Ui &u, int id, QPointF p) { QTest::touchEvent(u.c(), u.finger()).press(id, p.toPoint(), u.c()); }
+    static void move(Ui &u, int id, QPointF p) { QTest::touchEvent(u.c(), u.finger()).move(id, p.toPoint(), u.c()); }
+    static void release(Ui &u, int id, QPointF p) { QTest::touchEvent(u.c(), u.finger()).release(id, p.toPoint(), u.c()); }
 private slots:
     void newNoteFromStart()
     {
@@ -115,7 +118,11 @@ private slots:
         Ui u;
         u.note();
         u.draw({{100, 200}, {240, 200}});
+        // Hand nach dem Schreiben abgelegt: kein Menü
         waitPenIdle();
+        u.touchTap(u.c()->mapTo(u.w.get(), u.at({300, 330}).toPoint()), 650);
+        QVERIFY(!menu());
+        QTest::qWait(600);
         // Freie Stelle halten: Menü
         u.touchTap(u.c()->mapTo(u.w.get(), u.at({300, 330}).toPoint()), 650);
         QVERIFY(menu());
@@ -268,26 +275,378 @@ private slots:
     {
         Ui u;
         u.note();
-        u.touchTap(u.mid(u.find("btn-focus")));
+        u.touchTap(u.mid(u.find("btn-fullscreen")));
         QTest::qWait(60);
-        QVERIFY(!u.w->findChild<Dock *>()->isVisible());
+        // Mehr Platz, aber die Werkzeuge bleiben
+        auto *dock = u.w->findChild<Dock *>();
+        QVERIFY(dock->isVisible());
+        QVERIFY(!u.find("tabs")->isVisible());
+        for (int e = 0; e < 4; ++e) {
+            dock->setEdge(Dock::Edge(e));
+            QVERIFY(!dock->geometry().intersects(u.find("btn-leave")->geometry()));
+        }
+        dock->setEdge(Dock::Top);
         QVERIFY(!u.find("pill")->isVisible());
         u.draw({{100, 200}, {240, 200}});
         QCOMPARE(u.items(), 1);
         waitPenIdle();
         u.touchTap(u.mid(u.find("btn-leave")));
         QTest::qWait(60);
-        QVERIFY(u.w->findChild<Dock *>()->isVisible());
+        QVERIFY(dock->isVisible());
+        QVERIFY(u.find("tabs")->isVisible());
         QVERIFY(!u.w->isFullScreen());
+    }
+    // --- Finger, wie sie der Bildschirm wirklich meldet: mit Aussetzern, Geistern und Handballen
+    void tornSwipeNeverZooms()
+    {
+        Ui u;
+        u.note();
+        u.w->trigger("addpage");
+        u.c()->setZoomPercent(150);
+        u.c()->goToPage(0);
+        // Gemessen: ein Wischer zerfiel in sechs Kontakte mit 10 bis 60 ms Lücke, die Stücke nur 1 bis 2 mm lang
+        const double z = u.c()->zoomPercent();
+        double y = 600, before = u.c()->view().offset.y();
+        for (const int gap : {10, 10, 20, 30, 60, 60}) {
+            press(u, 1, {500, y});
+            for (int i = 0; i < 4; ++i) {
+                QTest::qWait(9);
+                move(u, 1, {500, y -= 2.5});
+            }
+            release(u, 1, {500, y});
+            QTest::qWait(gap);
+            QCOMPARE(u.c()->zoomPercent(), z);
+            QVERIFY(u.c()->view().offset.y() >= before - 0.01); // nie zurück
+            before = u.c()->view().offset.y();
+        }
+        // Ruhender Finger mit Aussetzern: kein Doppeltipp
+        QTest::qWait(500);
+        for (const int gap : {20, 60, 30}) {
+            press(u, 1, {500, 400});
+            QTest::qWait(60);
+            release(u, 1, {500, 400});
+            QTest::qWait(gap);
+        }
+        QTest::qWait(300);
+        QCOMPARE(u.c()->zoomPercent(), z);
+    }
+    void secondContactDoesNotJump()
+    {
+        Ui u;
+        u.note();
+        u.w->trigger("addpage");
+        u.c()->setZoomPercent(150);
+        u.c()->goToPage(0);
+        const double z = u.c()->zoomPercent();
+        double y = 700, off = u.c()->view().offset.y();
+        press(u, 1, {500, y});
+        for (int i = 0; i < 30; ++i) {
+            y -= 8;
+            // Mittendrin taucht kurz ein zweiter Kontakt auf, mal nah, mal fern
+            const QPointF ghost = i < 15 ? QPointF(530, y + 25) : QPointF(900, 650);
+            const bool on = (i >= 8 && i < 12) || (i >= 18 && i < 21), first = i == 8 || i == 18, last = i == 12 || i == 21;
+            auto e = QTest::touchEvent(u.c(), u.finger());
+            e.move(1, QPointF(500, y).toPoint(), u.c());
+            if (first)
+                e.press(2, ghost.toPoint(), u.c());
+            else if (on)
+                e.move(2, (ghost + QPointF(6 * (i % 3), 0)).toPoint(), u.c());
+            else if (last)
+                e.release(2, ghost.toPoint(), u.c());
+            e.commit();
+            const double now = u.c()->view().offset.y();
+            QVERIFY2(now - off > -0.01 && now - off < 12, qPrintable(QStringLiteral("%1: %2").arg(i).arg(now - off)));
+            off = now;
+            QTest::qWait(4);
+        }
+        QCOMPARE(u.c()->zoomPercent(), z);
+        release(u, 1, {500, y});
+        QTest::qWait(400);
+        QCOMPARE(u.c()->zoomPercent(), z);
+        // Der Bildschirm verwechselt zwei Finger: ihre Nummern tauschen
+        const auto v = u.c()->view();
+        QTest::touchEvent(u.c(), u.finger()).press(1, QPoint(300, 300), u.c()).press(2, QPoint(800, 600), u.c());
+        for (int i = 0; i < 6; ++i)
+            QTest::touchEvent(u.c(), u.finger()).move(1, QPoint(i % 2 ? 800 : 300, i % 2 ? 600 : 300), u.c()).move(2, QPoint(i % 2 ? 300 : 800, i % 2 ? 300 : 600), u.c());
+        QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(800, 600), u.c()).release(2, QPoint(300, 300), u.c());
+        QVERIFY(QLineF(u.c()->view().offset, v.offset).length() < 1);
+        QCOMPARE(u.c()->zoomPercent(), z);
+    }
+    void flingStaysReasonable()
+    {
+        Ui u;
+        u.note();
+        for (int i = 0; i < 8; ++i)
+            u.w->trigger("addpage");
+        u.c()->setZoomPercent(150);
+        u.c()->goToPage(0);
+        // Nach einem Hänger kommen alle Meldungen im selben Augenblick an
+        const double o = u.c()->view().offset.y();
+        press(u, 1, {500, 700});
+        QTest::qWait(30);
+        for (int y = 690; y >= 500; y -= 10)
+            move(u, 1, {500, double(y)});
+        release(u, 1, {500, 500});
+        QTest::qWait(1800);
+        const double way = u.c()->view().offset.y() - o;
+        QVERIFY2(way > 250 && way < 2400, qPrintable(QString::number(way)));
+        // Antippen hält an und löst sonst nichts aus
+        press(u, 1, {500, 700});
+        for (int y = 680; y >= 400; y -= 20) {
+            QTest::qWait(5);
+            move(u, 1, {500, double(y)});
+        }
+        release(u, 1, {500, 400});
+        QTest::qWait(60);
+        press(u, 1, {500, 400});
+        release(u, 1, {500, 400});
+        const auto v = u.c()->view();
+        QTest::qWait(150);
+        QCOMPARE(u.c()->view().offset, v.offset);
+        QCOMPARE(u.c()->view().scale, v.scale);
+    }
+    void betweenPages()
+    {
+        Ui u;
+        QSettings().setValue("hint/finger", 2); // der Hinweis läge über „+ Seite“
+        u.note();
+        u.w->trigger("addpage");
+        u.c()->goToPage(1);
+        const QRectF r = u.d()->page(1).rect();
+        const auto center = [&](double pt) { // Stelle der zweiten Seite in die Fenstermitte holen
+            auto v = u.c()->view();
+            v.offset.ry() += u.at({0, pt}, 1).y() - 430;
+            u.c()->setView(v);
+        };
+        center(r.top());
+        const double gap = u.at({0, r.top()}, 1).y() - 6; // Lücke zwischen Seite 1 und 2
+        const auto v = u.c()->view();
+        press(u, 1, {600, gap});
+        for (int i = 1; i <= 10; ++i)
+            move(u, 1, {600, gap + 12 * i});
+        QVERIFY2(v.offset.y() - u.c()->view().offset.y() > 90, "Wischen beginnt in der Lücke");
+        release(u, 1, {600, gap + 120});
+        QTest::qWait(600);
+        center(r.top());
+        const double y = u.at({0, r.top()}, 1).y() - 6, z = u.c()->zoomPercent();
+        QTest::touchEvent(u.c(), u.finger()).press(1, QPointF(550, y).toPoint(), u.c()).press(2, QPointF(700, y).toPoint(), u.c());
+        for (int i = 1; i <= 10; ++i)
+            QTest::touchEvent(u.c(), u.finger()).move(1, QPointF(550 - 10 * i, y).toPoint(), u.c()).move(2, QPointF(700 + 10 * i, y).toPoint(), u.c());
+        QTest::touchEvent(u.c(), u.finger()).release(1, QPointF(450, y).toPoint(), u.c()).release(2, QPointF(800, y).toPoint(), u.c());
+        QVERIFY2(u.c()->zoomPercent() / z > 1.8, qPrintable(QString::number(u.c()->zoomPercent() / z)));
+        QVERIFY(u.w->findChild<Dock *>()->isVisible()); // Werkzeuge bleiben beim Zoomen
+        // Über „+ Seite“ wischen legt keine an, antippen schon
+        u.c()->fitWidth();
+        QTest::qWait(400);
+        u.c()->goToPage(1, r.bottom());
+        QTest::qWait(400);
+        const int n = u.d()->pageCount();
+        const QPointF plus = u.at({r.center().x() - 60, r.bottom() + 40}, 1);
+        QVERIFY(plus.y() < u.c()->height() - 70);
+        press(u, 1, plus);
+        for (int i = 1; i <= 8; ++i)
+            move(u, 1, plus + QPointF(0, 14 * i));
+        QTest::qWait(80);
+        release(u, 1, plus + QPointF(0, 112));
+        QCOMPARE(u.d()->pageCount(), n);
+        QTest::qWait(600);
+        u.c()->goToPage(1, r.bottom());
+        const QPointF again = u.at({r.center().x() - 60, r.bottom() + 40}, 1);
+        press(u, 1, again);
+        release(u, 1, again);
+        QCOMPARE(u.d()->pageCount(), n + 1);
+    }
+    void hintForFingerWriting()
+    {
+        // Mit dem Schreibstift gewischt, nie ein Stift da: das Angebot, mit dem Finger zu schreiben
+        Ui u;
+        u.note();
+        press(u, 1, {600, 600});
+        for (int i = 1; i <= 10; ++i)
+            move(u, 1, {600, 600. - 12 * i});
+        release(u, 1, {600, 480});
+        auto *t = u.w->findChild<Toast *>();
+        QVERIFY(t->isVisible() && t->button()->isVisible());
+        u.shot("fingerhinweis");
+        u.touchTap(u.mid(t->button()));
+        QVERIFY(u.t()->fingerDraws);
+        QTest::qWait(300);
+        press(u, 1, {600, 400});
+        for (int i = 1; i <= 10; ++i)
+            move(u, 1, {600. + 12 * i, 400});
+        release(u, 1, {720, 400});
+        QCOMPARE(u.items(), 1);
+        QCOMPARE(u.last()->type, ItemType::Stroke);
+    }
+    void palmMovesNothing()
+    {
+        Ui u;
+        u.note();
+        u.c()->setZoomPercent(200);
+        u.c()->goToPage(0, 200);
+        const auto same = [&](const Canvas::View &v) { return QLineF(u.c()->view().offset, v.offset).length() < 1 && qFuzzyCompare(u.c()->view().scale, v.scale); };
+        // Aufgelegt und etwas verrutscht
+        const auto v = u.c()->view();
+        press(u, 1, {700, 500});
+        for (const int d : {2, 4, 6, 5, 3})
+            move(u, 1, {700. + d, 500. + d / 2.});
+        QVERIFY(same(v));
+        release(u, 1, {703, 501});
+        // Weiter verrutscht, dann kommt der Stift: das Papier springt zurück
+        QTest::qWait(300);
+        press(u, 1, {700, 500});
+        for (int d = 0; d <= 60; d += 6)
+            move(u, 1, {700, 500. + d});
+        QVERIFY(!same(v));
+        u.draw({{150, 260}, {200, 260}});
+        QVERIFY(same(v));
+        QCOMPARE(u.items(), 1);
+        release(u, 1, {700, 560});
+        // Gleich nach dem Schreiben: Hand mit zwei Auflagepunkten macht nichts rückgängig und verschiebt nichts
+        waitPenIdle();
+        QTest::touchEvent(u.c(), u.finger()).press(1, QPoint(600, 500), u.c()).press(2, QPoint(720, 560), u.c());
+        QTest::touchEvent(u.c(), u.finger()).move(1, QPoint(606, 503), u.c()).move(2, QPoint(735, 562), u.c());
+        QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(606, 503), u.c()).release(2, QPoint(735, 562), u.c());
+        QCOMPARE(u.items(), 1);
+        press(u, 1, {700, 500});
+        for (int d = 0; d <= 30; d += 6)
+            move(u, 1, {700, 500. + d});
+        release(u, 1, {700, 530});
+        QVERIFY(same(v));
+        // Deutliches Wischen geht trotzdem
+        press(u, 1, {700, 600});
+        for (int d = 0; d <= 200; d += 10)
+            move(u, 1, {700, 600. - d});
+        QTest::qWait(80);
+        release(u, 1, {700, 400});
+        QVERIFY(!same(v));
+        // Einstellung „Zwei Fingern“: einer allein bewegt nie etwas
+        u.t()->twoFingerPan = true;
+        const auto w = u.c()->view();
+        press(u, 1, {700, 600});
+        for (int d = 0; d <= 200; d += 10)
+            move(u, 1, {700, 600. - d});
+        release(u, 1, {700, 400});
+        QTest::qWait(60);
+        QVERIFY(same(w));
+        QTest::touchEvent(u.c(), u.finger()).press(1, QPoint(500, 600), u.c()).press(2, QPoint(650, 600), u.c());
+        for (int d = 10; d <= 200; d += 10)
+            QTest::touchEvent(u.c(), u.finger()).move(1, QPoint(500, 600 - d), u.c()).move(2, QPoint(650, 600 - d), u.c());
+        QTest::qWait(80);
+        QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(500, 400), u.c()).release(2, QPoint(650, 400), u.c());
+        QVERIFY(u.c()->view().offset.y() - w.offset.y() > 100);
+        QVERIFY(qFuzzyCompare(u.c()->view().scale, w.scale));
+    }
+    void writeIntoShapes()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        QTest::qWait(1050);
+        const auto shape = [&](ShapeKind k, const QRectF &r) {
+            Item it;
+            it.type = ItemType::Shape;
+            it.shape = k;
+            it.rect = r;
+            u.d()->addItems(0, {finalize(std::move(it))});
+        };
+        const auto tap = [&](QPointF pt) {
+            QTest::qWait(400);
+            press(u, 1, u.at(pt));
+            release(u, 1, u.at(pt));
+        };
+        shape(ShapeKind::Rect, {100, 100, 160, 60});
+        // Textwerkzeug
+        u.t()->setTool(Tool::Text);
+        tap({180, 130});
+        QVERIFY(u.editor());
+        QTest::keyClicks(u.editor(), "Niere");
+        u.shot("text-in-rechteck");
+        u.c()->finishEditing();
+        QCOMPARE(u.items(), 1);
+        QCOMPARE(u.last()->type, ItemType::Shape);
+        QCOMPARE(u.last()->text, QString("Niere"));
+        QCOMPARE(u.last()->rect, QRectF(100, 100, 160, 60));
+        // Auswahl: antippen, nochmal antippen. Zu viel Text macht die Form höher
+        u.t()->setTool(Tool::Select);
+        u.c()->clearSelection();
+        tap({180, 130});
+        QVERIFY(u.c()->hasSelection() && !u.editor());
+        QVERIFY(u.find("sel-edit")->isVisible());
+        tap({180, 130});
+        QVERIFY(u.editor());
+        QTest::keyClicks(u.editor(), " filtert das Blut und bildet den Harn, etwa 180 Liter Primaerharn am Tag, davon bleiben eineinhalb");
+        u.c()->finishEditing();
+        QVERIFY(u.last()->rect.height() > 70);
+        QCOMPARE(u.last()->rect.top(), 100.);
+        QVERIFY(u.last()->rect.adjusted(-2, -2, 2, 2).contains(u.last()->bounds));
+        // Formwerkzeug: antippen beschriftet, ziehen zeichnet (ohne Stift auch mit dem Finger)
+        for (const ShapeKind k : {ShapeKind::Ellipse, ShapeKind::Diamond, ShapeKind::Triangle}) {
+            const QRectF r(100 + 150 * int(k == ShapeKind::Diamond) + 300 * int(k == ShapeKind::Triangle), 300, 130, 100);
+            shape(k, r);
+            u.t()->setTool(Tool::Shape);
+            tap(r.center() + QPointF(0, 12));
+            QVERIFY(u.editor());
+            QTest::keyClicks(u.editor(), "Zelle");
+            u.c()->finishEditing();
+            QCOMPARE(u.last()->text, QString("Zelle"));
+        }
+        // Verschieben nimmt den Text mit, leeren entfernt nur ihn; beides übersteht das Speichern
+        const ItemPtr moved = transformed(*u.last(), QTransform::fromTranslate(10, 5));
+        QCOMPARE(moved->text, QString("Zelle"));
+        Item back;
+        QVERIFY(Item::fromCbor(u.last()->toCbor(), back));
+        QCOMPARE(back.text, QString("Zelle"));
+        QCOMPARE(back.fontSize, u.last()->fontSize);
+        u.shot("text-in-formen");
+        u.t()->setTool(Tool::Text);
+        tap(u.last()->rect.center() + QPointF(0, 20));
+        QVERIFY(u.editor());
+        u.editor()->clear();
+        u.c()->finishEditing();
+        QCOMPARE(u.last()->type, ItemType::Shape);
+        QVERIFY(u.last()->text.isEmpty());
+        // Ein Rahmen um die Seite ist kein Kasten: darin entsteht ein freies Textfeld
+        const int n = u.items();
+        shape(ShapeKind::Rect, u.d()->page(0).rect().adjusted(20, 20, -20, -20));
+        tap({300, 460});
+        QVERIFY(u.editor());
+        QTest::keyClicks(u.editor(), "frei");
+        u.c()->finishEditing();
+        QCOMPARE(u.items(), n + 2);
+        QCOMPARE(u.last()->type, ItemType::Text);
+    }
+    void windowButtons()
+    {
+        Ui u;
+        u.note();
+        QVERIFY(u.w->windowFlags() & Qt::FramelessWindowHint);
+        QWidget *max = u.find("btn-winmax"), *close = u.find("btn-winclose");
+        QVERIFY(max->isVisible() && max->width() >= 50 && close->width() >= 50);
+        QVERIFY(u.w->rect().right() - u.mid(close).x() < 40); // ganz außen, blind zu treffen
+        u.touchTap(u.mid(max));
+        QTRY_VERIFY(u.w->isMaximized());
+        u.shot("fenster-voll");
+        for (QWidget *e : u.w->findChildren<QWidget *>("frame-edge"))
+            QVERIFY(!e->isVisible());
+        QTest::qWait(30);
+        u.touchTap(u.mid(max));
+        QTRY_VERIFY(!u.w->isMaximized());
+        for (QWidget *e : u.w->findChildren<QWidget *>("frame-edge"))
+            QVERIFY(e->isVisible());
+        // Zurück zum Rahmen des Systems
+        frame::setOwn(false);
+        QVERIFY(QMetaObject::invokeMethod(u.w.get(), [&] { u.w->applyFrame(); }));
+        QVERIFY(u.w->isVisible() && !(u.w->windowFlags() & Qt::FramelessWindowHint));
+        QVERIFY(!max->isVisible() && !close->isVisible());
     }
     void everythingIsBigEnough()
     {
-        // Jeder sichtbare Knopf hat mindestens 40 Punkte in beiden Richtungen
+        // Jeder sichtbare Knopf hat mindestens 44 Punkte in beiden Richtungen, das sind rund 8 mm
         Ui u({1440, 960});
         QVERIFY(u.open(foreignPdf(3)));
         const auto check = [&](const QString &where) {
             for (QAbstractButton *b : u.w->findChildren<QAbstractButton *>())
-                if (b->isVisible() && (b->width() < 38 || b->height() < 40))
+                if (b->isVisible() && (b->width() < 44 || b->height() < 44))
                     QFAIL(qPrintable(QStringLiteral("%1: %2 „%3“ ist nur %4 x %5").arg(where, b->objectName(), b->text()).arg(b->width()).arg(b->height())));
         };
         check("Dokument");

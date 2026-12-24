@@ -14,9 +14,9 @@ Toast::Toast(QWidget *root) : QWidget(root)
 {
     setObjectName("toast");
     new Shadow(this, 18, 2);
-    m_btn = new TextButton(QString(), TextButton::Plain, {}, this);
+    m_btn = new TextButton(QString(), TextButton::Tonal, {}, this);
     m_btn->setObjectName("toast-action");
-    m_btn->setHeightPx(40);
+    m_btn->setHeightPx(48);
     m_btn->hide();
     connect(m_btn, &QAbstractButton::clicked, this, [this] {
         const auto f = m_f;
@@ -45,12 +45,12 @@ void Toast::say(const QString &text, int ms, const QString &action, const std::f
 
 void Toast::place()
 {
-    const int btn = m_btn->text().isEmpty() ? 0 : m_btn->sizeHint().width() + 6;
+    const int btn = m_btn->text().isEmpty() ? 0 : m_btn->sizeHint().width() + 10;
     const int maxW = std::min(620, parentWidget()->width() - 32) - 44 - btn;
     const QRect r = QFontMetrics(theme::font(14, 550)).boundingRect(QRect(0, 0, maxW, 1000), Qt::TextWordWrap, m_text);
-    const QSize s(r.width() + 46 + btn, std::max(48, r.height() + 26));
+    const QSize s(r.width() + 46 + btn, std::max(60, r.height() + 28));
     setGeometry(QRect(QPoint((parentWidget()->width() - s.width()) / 2, parentWidget()->height() - s.height() - m_bottom), s));
-    m_btn->setGeometry(width() - btn, (height() - 40) / 2, btn - 6, 40);
+    m_btn->setGeometry(width() - btn, (height() - 48) / 2, btn - 10, 48);
 }
 
 void Toast::paintEvent(QPaintEvent *)
@@ -62,7 +62,7 @@ void Toast::paintEvent(QPaintEvent *)
     p.drawRoundedRect(rect(), 18, 18);
     p.setPen(colors().text);
     p.setFont(theme::font(14, 550));
-    const int btn = m_btn->text().isEmpty() ? 0 : m_btn->width() + 6;
+    const int btn = m_btn->text().isEmpty() ? 0 : m_btn->width() + 10;
     p.drawText(rect().adjusted(22, 0, -20 - btn, 0), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, m_text);
 }
 
@@ -176,8 +176,8 @@ Overview::Overview(Canvas *c, QWidget *parent) : QWidget(parent), m_c(c)
         m_tools << b;
     };
     btn("addpage", tr("Neu"), [this](IconButton *b) { emit addPage(b); });
-    btn("duplicate", tr("Kopie"), [=, this](IconButton *) { m_c->document()->duplicatePages(pages()); });
-    btn("rotate", tr("Drehen"), [=, this](IconButton *) { m_c->document()->rotatePages(pages(), 90); });
+    btn("duplicate", tr("Kopie"), [=, this](IconButton *) { if (m_c->document()) m_c->document()->duplicatePages(pages()); });
+    btn("rotate", tr("Drehen"), [=, this](IconButton *) { if (m_c->document()) m_c->document()->rotatePages(pages(), 90); });
     btn("trash", tr("Löschen"), [=, this](IconButton *) { emit removePages(pages()); });
     btn("more", tr("Mehr"), [this](IconButton *b) { emit pageMenu(b); });
     row->addStretch(1);

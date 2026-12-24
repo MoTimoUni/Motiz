@@ -8,6 +8,7 @@
 
 #include <QElapsedTimer>
 #include <QPointer>
+#include <QVariantAnimation>
 #include <QWidget>
 
 class QTextEdit;
@@ -82,12 +83,14 @@ public:
 
 signals:
     void viewChanged();
+    void pagesChanged();                  // anderes Dokument oder Seiten dazu, weg, umsortiert
     void currentPageChanged(int page);
     void selectionChanged();
     void addPageRequested();
     void contextMenuRequested(const QPoint &pos);  // Rechtsklick oder langes Drücken
     void textCopied(const QString &text);
     void message(const QString &text);
+    void fingerOnlyScrolls();             // mit dem Schreibstift gewischt, ohne dass je ein Stift da war
 
 protected:
     bool event(QEvent *e) override;
@@ -136,7 +139,8 @@ private:
     QRectF freeDev() const;                            // Fenster ohne die Randstreifen
     void longPress();
     void revealEditor();                               // Eingabe über der Bildschirmtastatur halten
-    void textAt(int page, const QPointF &pt);          // Textwerkzeug: Text, Zelle oder neues Feld bearbeiten
+    void textAt(int page, const QPointF &pt);          // Textwerkzeug: Text, Zelle, Form oder neues Feld bearbeiten
+    bool writeInShape(int page, const QPointF &pt);    // Form an der Stelle beschriften
     void updateDev(const QRectF &dev);
     PagePtr shownPage(int i) const;                    // ohne die gerade angehobenen Objekte
 
@@ -151,8 +155,15 @@ private:
     void release(const Input &in);
     void cancelAction();
     void touch(QTouchEvent *e);
+    void touchEnded(const Input &in, bool draws);
+    bool fingerUses(Tool t) const;                     // Finger zeichnet mit diesem Werkzeug, statt zu rollen
+    void trackPan(const QPointF &d, quint64 time);
+    void startFling(quint64 time);
+    void undoPalm();                                   // Stift kommt: was die Hand kurz davor verschoben hat, zurücknehmen
+    void glide(const std::function<void()> &f);        // Ansicht weich dorthin bewegen, wo f sie hinstellt
     void hover(const QPointF &dev, bool pen);
     bool followLink(const QPointF &dev);
+    QRectF addButton() const;                          // Feld „+ Seite“ in Gerätepixeln
 
     // --- Strich
     void beginStroke(const Input &in, int page);
@@ -247,15 +258,34 @@ private:
     QPointF m_hover;
     bool m_hoverOn = false;
 
-    // Finger
-    QHash<int, QPointF> m_fingers;
-    double m_pinchDist = 0;
-    QPointF m_pinchMid;
-    QElapsedTimer m_touchClock, m_tapClock;
-    QPointF m_tapPos;
+    // Finger, in der Reihenfolge des Aufsetzens
+    struct Finger {
+        int id = 0, seen = 0;       // seen: so oft gemeldet
+        QPointF pos, start;
+        double speed = 0;           // Gerätepixel pro ms
+        quint64 since = 0, last = 0;
+    };
+    QVector<Finger> m_fingers;
+    QPointF m_touchPos;             // folgt den Fingern ohne Sprung, auch wenn einer dazukommt oder geht
+    int m_lead = -1;                // Finger, der eine Zeichnung oder ein Objekt führt
+    int m_pairA = -1, m_pairB = -1; // Finger, deren Abstand zoomt
+    double m_pinchDist = 0, m_pinchStart = 0;
+    bool m_zooming = false, m_zoomed = false;
+    QElapsedTimer m_touchClock;
+    quint64 m_touchBegin = 0, m_gestureEnd = 0, m_zoomEnd = 0, m_tapEnd = 0;
+    QPointF m_tapPos, m_resumeVel;
     int m_maxFingers = 0;
     double m_touchTravel = 0;
     bool m_touchBlocked = false;
+    bool m_touchTap = false;        // kann noch ein Antippen werden
+    bool m_panning = false, m_resumed = false; // rollt schon; setzt ein gerade abgerissenes Wischen fort
+    View m_viewBefore;              // vor der Berührung, falls es doch der Handballen war
+    struct PanStep {
+        quint64 time;
+        QPointF pos;
+    };
+    QVector<PanStep> m_track;       // zurückgelegter Weg der letzten Augenblicke, für das Ausrollen
+    QPointer<QVariantAnimation> m_glide;
 
     // Textfeld
     QTextEdit *m_editor = nullptr;

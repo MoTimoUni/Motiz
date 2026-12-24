@@ -129,6 +129,7 @@ void ToolState::load()
     smoothing = s.value("smoothing", smoothing).toDouble();
     pressureGamma = s.value("pressureGamma", pressureGamma).toDouble();
     fingerDraws = s.value("fingerDraws").toBool();
+    twoFingerPan = s.value("twoFingerPan").toBool();
     holdToShape = s.value("holdToShape", holdToShape).toBool();
     barrelTool = Tool(std::clamp(s.value("barrelTool", int(barrelTool)).toInt(), 0, int(Tool::Count) - 1));
     newPage.paper = std::clamp<int>(s.value("paper", 0).toInt(), -2, paperSizes().size() - 1);
@@ -174,6 +175,7 @@ void ToolState::save()
     s.setValue("smoothing", smoothing);
     s.setValue("pressureGamma", pressureGamma);
     s.setValue("fingerDraws", fingerDraws);
+    s.setValue("twoFingerPan", twoFingerPan);
     s.setValue("holdToShape", holdToShape);
     s.setValue("barrelTool", int(barrelTool));
     s.setValue("paper", newPage.paper);

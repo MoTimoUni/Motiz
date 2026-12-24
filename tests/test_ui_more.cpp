@@ -119,6 +119,124 @@ private slots:
         QVERIFY(u.w->closeAll());
         QVERIFY(!QFileInfo::exists(p));
     }
+    void cloudFolderDefault()
+    {
+        // Ohne Angabe Applications/Notizblatt, nie die oberste Ebene: sonst käme die ganze pCloud auf das Gerät
+        const QString def = "notizblatt-pcloud:Applications/Notizblatt";
+        for (const char *t : {"", "  ", "/", "//", ".", "..", "../..", " / ", "Applications", "/Applications/"})
+            QCOMPARE(SyncConfig::remoteFor(t), def);
+        QCOMPARE(SyncConfig::remoteFor("/Uni/Notizen/ "), QString("notizblatt-pcloud:Uni/Notizen"));
+        QCOMPARE(SyncConfig::folderFor({}, "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
+        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
+        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/Applications", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
+        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/Uni", "/w/pCloudDrive"), QString("/w/pCloudDrive/Uni"));
+        Ui u;
+        QCOMPARE(SyncConfig::load().remote, def);
+        QSettings().setValue("sync/remote", "notizblatt-pcloud:"); // so hätte 0.2.1 ein leeres Feld gespeichert
+        QCOMPARE(SyncConfig::load().remote, def);
+        // Feld leeren und verlassen
+        u.w->openSettings(Settings::Storage);
+        auto *f = Sheet::active()->findChild<QLineEdit *>("cloud-path");
+        QVERIFY(f);
+        QCOMPARE(f->text(), SyncConfig::defaultPath());
+        f->setText("Uni");
+        emit f->editingFinished();
+        QCOMPARE(SyncConfig::load().remotePath(), QString("Uni"));
+        f->clear();
+        emit f->editingFinished();
+        QCOMPARE(SyncConfig::load().remote, def);
+        QCOMPARE(f->text(), SyncConfig::defaultPath());
+    }
+    void whereNotesAndPdfsGo()
+    {
+        const QString drive = sys::home() + "/pCloudDrive";
+        QVERIFY(QDir().mkpath(drive + "/Uni"));
+        QFile f(drive + "/Uni/Skript.pdf");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(foreignPdf(2));
+        f.close();
+        {
+            Ui u;
+            StartPage *s = u.w->m_start;
+            QCOMPARE(s->targetFolder(), paths::library());
+            s->setTab(2);
+            QCOMPARE(s->targetFolder(), drive + "/Applications/Notizblatt");
+            SyncConfig c;
+            c.mode = SyncConfig::Rclone;
+            c.save();
+            QCOMPARE(s->targetFolder(), paths::library());
+            SyncConfig{}.save();
+            // Direkt aus pCloud geöffnet: bleibt an ihrer Stelle, keine Kopie im Notizordner
+            u.w->openPath(f.fileName());
+            QTRY_COMPARE(u.w->documentCount(), 1);
+            QTest::qWait(30);
+            u.draw({{100, 100}, {200, 120}});
+            QVERIFY(u.d()->saveNow());
+            QCOMPARE(u.d()->path(), f.fileName());
+            const auto src = PdfSource::open(fileBytes(f.fileName()));
+            QVERIFY(src);
+            QCOMPARE(int(src->info(0).items.size()), 1);
+            QVERIFY(QDir(paths::library()).entryList({"*.pdf"}).isEmpty());
+            // Bewusst geöffneter Unterordner: neue Notizen dorthin
+            s->reveal(f.fileName());
+            QCOMPARE(s->targetFolder(), drive + "/Uni");
+            // Schreibgeschützt oder inzwischen gelöscht: in den Notizordner, sonst ließe sie sich nie speichern
+#ifndef Q_OS_WIN // dort gilt der Schreibschutz nicht für Ordner
+            QFile::setPermissions(drive + "/Uni", QFile::ReadOwner | QFile::ExeOwner);
+            QCOMPARE(s->targetFolder(), paths::library());
+            u.note();
+            u.draw({{100, 100}, {200, 120}});
+            QVERIFY(u.d()->saveNow());
+            QFile::setPermissions(drive + "/Uni", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+#endif
+            QCOMPARE(s->targetFolder(), drive + "/Uni");
+            QVERIFY(QDir(drive + "/Uni").removeRecursively());
+            QCOMPARE(s->targetFolder(), paths::library());
+        }
+        QDir(drive).removeRecursively();
+    }
+    void cloudWithoutLogin()
+    {
+        // "Direkt anmelden" nur ausgewählt: Hinweis statt Dauerfehler. Die Anmeldung überlebt das Schließen der Einstellungen.
+        QTemporaryDir bin;
+        const QString ok = bin.filePath("angemeldet");
+        const QByteArray flag = QDir::toNativeSeparators(ok).toLocal8Bit();
+        const QString prog = fakeProgram(bin.filePath("rclone"),
+               "if [ \"$1\" = config ]; then sleep 0.4; touch " + ok.toUtf8() + "; exit 0; fi\n"
+               "if [ ! -e " + ok.toUtf8() + " ]; then echo \"Failed to create file system: didn't find section in config file\" >&2; exit 1; fi\n"
+               "case \"$*\" in *lsjson*) echo '[]';; esac\n",
+               "if \"%1\"==\"config\" goto config\r\n"
+               "if exist \"" + flag + "\" goto da\r\n"
+               "echo Failed to create file system: didn't find section in config file 1>&2\r\nexit 1\r\n"
+               ":da\r\necho %* | findstr lsjson >nul && echo []\r\nexit 0\r\n"
+               ":config\r\nping -n 2 127.0.0.1 >nul\r\necho x> \"" + flag + "\"\r\nexit 0\r\n");
+        QVERIFY(!prog.isEmpty());
+        Ui u;
+        SyncConfig c;
+        c.mode = SyncConfig::Rclone;
+        c.remote = "notizblatt-pcloud:Notizblatt";
+        c.save();
+        SyncService *s = u.w->findChild<SyncService *>();
+        QVERIFY(s);
+        s->program = prog;
+        s->reload();
+        QTRY_COMPARE(s->state(), SyncService::NeedLogin);
+        u.w->openSettings(Settings::Storage);
+        TextButton *b = nullptr;
+        for (auto *x : Sheet::active()->findChildren<TextButton *>())
+            if (x->text() == "Bei pCloud anmelden")
+                b = x;
+        QVERIFY(b && b->isVisible());
+        QTest::mouseClick(b, Qt::LeftButton);
+        QVERIFY(s->loggingIn());
+        QCOMPARE(b->text(), QString("Abbrechen"));
+        QTest::keyClick(Sheet::active(), Qt::Key_Escape);
+        QTRY_VERIFY(!Sheet::active());
+        QVERIFY(s->loggingIn());
+        QTRY_COMPARE_WITH_TIMEOUT(s->state(), SyncService::Idle, 8000);
+        c.mode = SyncConfig::Off;
+        c.save();
+    }
     void syncWithCloudFolder()
     {
         Ui u;
@@ -240,9 +358,9 @@ private slots:
         for (int i = 0; i < 2; ++i) {
             QTest::touchEvent(u.c(), u.finger()).press(1, QPoint(500, 300), u.c());
             QTest::touchEvent(u.c(), u.finger()).release(1, QPoint(500, 300), u.c());
-            QTest::qWait(40);
+            QTest::qWait(110);
         }
-        QVERIFY(std::abs(u.c()->zoomPercent() / z - 2) < 0.05);
+        QTRY_VERIFY(std::abs(u.c()->zoomPercent() / z - 2) < 0.05); // gleitet hin
         QCOMPARE(u.items(), 0);
     }
 };

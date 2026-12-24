@@ -84,7 +84,7 @@ struct Item {
     QStringList cells;          // zeilenweise
     bool headerRow = true;
 
-    // Text
+    // Text (auch in geschlossenen Formen, dort mittig)
     QString text;
     QString family = QStringLiteral("Sans");
     double fontSize = 14;
@@ -139,6 +139,9 @@ void paintItem(QPainter &p, const Item &item);
 // Halbe Strichbreite für einen Stift bei gegebenem Druck.
 double strokeRadius(PenKind pen, double width, double pressure);
 // Reduziert Rohpunkte auf Stützpunkte, deren Kurve höchstens tol Punkte abweicht.
+// Nimmt Zittern und Pixeltreppen aus einem Strich. sigma: Reichweite in Seitenpunkten, 0 = aus.
+// Enden und Ecken bleiben genau stehen, kleine Bögen schrumpfen nicht.
+QVector<StrokePoint> smoothStroke(const QVector<StrokePoint> &raw, double sigma);
 QVector<StrokePoint> fitStroke(const QVector<StrokePoint> &raw, double tol = 0.08);
 // Tastet die geglättete Kurve dicht ab.
 QVector<StrokePoint> sampleStroke(const QVector<StrokePoint> &keys, double step);
@@ -153,6 +156,9 @@ ItemPtr recognizeShape(const Item &stroke);
 // Tabellen-Hilfen
 int tableCellAt(const Item &table, const QPointF &p);
 QRectF tableCellRect(const Item &table, int cell); // lokale (ungedrehte) Koordinaten
+bool holdsText(const Item &it);              // geschlossene Form, in die man schreiben kann
+QRectF shapeTextRect(const Item &shape);     // Platz für den Text, lokale (ungedrehte) Koordinaten
+ItemPtr withShapeText(Item shape, const QString &text); // die Form wächst mit, wenn der Text nicht hineinpasst
 double textHeight(const QString &text, const QString &family, double size, bool bold, bool italic, double width);
 
 const QImage &grainTile(); // Alpha8-Kachel für den Bleistift, wiederholbar

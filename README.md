@@ -1,19 +1,26 @@
 # Notizblatt
 
-Mit dem Stift in PDFs schreiben und Notizen anlegen, unter Linux, nach dem Vorbild von Drawboard PDF.
+Mit dem Stift in PDFs schreiben und Notizen anlegen, unter Linux und Windows, nach dem Vorbild von Drawboard PDF.
 Alles wird direkt als normale PDF gespeichert. Deine Striche sind Standard-Anmerkungen und in jedem PDF-Programm sichtbar.
 
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./notizblatt_0.2.0_amd64.deb
+sudo apt install ./notizblatt_0.3.0_amd64.deb
 ```
 
 Danach steht „Notizblatt“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Notizblatt.
 Das Paket passt zu Ubuntu und Kubuntu **26.04**. Für andere Versionen neu bauen, siehe unten.
 
-**Unter Windows ausprobieren:** Im Startmenü „Notizblatt (Ubuntu)“ öffnen. Das läuft über WSL und nur mit der Maus.
-Deine Windows-Dateien findest du dort unter `/mnt/c`.
+## Installieren (Windows 10 und 11, 64 Bit)
+
+`Notizblatt-0.3.0-Setup.exe` starten. Administratorrechte braucht es nicht, rclone und die Schriften sind dabei.
+Weil das Programm nicht signiert ist, warnt Windows beim ersten Mal: „Weitere Informationen“ → „Trotzdem ausführen“.
+In „Öffnen mit“ steht Notizblatt danach für PDFs bereit, dein Standardprogramm bleibt, wie es ist.
+Beim Entfernen über die Windows-Einstellungen bleiben deine Notizen im Ordner `Notizblatt` liegen.
+
+Gebaut wird die Datei auf GitHub: Jeder Stand im Zweig `windows` wird dort übersetzt, getestet und verpackt (Actions → Windows →
+Artifacts). Von Hand geht es in der UCRT64-Umgebung von [MSYS2](https://www.msys2.org) mit `tools/windows.sh`.
 
 ## Surface Pro 8 einrichten
 
@@ -33,12 +40,12 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 | Womit | Was passiert |
 |---|---|
 | Stift | schreibt; das Radiererende und die Stifttaste radieren (Taste ist umstellbar) |
-| Ein Finger | scrollt |
+| Ein Finger | verschiebt das Papier (auf „Zwei Fingern“ umstellbar, dann stört der Handballen nie) |
 | Zwei Finger | zoomen und verschieben |
 | Zwei Finger tippen | rückgängig (drei Finger: wiederholen) |
 | Doppeltipp | vergrößern oder zurück auf Seitenbreite |
 | Lange drücken | weitere Aktionen, auf Papier, Dateien, Tabs und Seiten; auf Knöpfen erscheint der Name |
-| Handballen | wird ignoriert, solange der Stift in der Nähe ist |
+| Handballen | wird ignoriert, solange der Stift in der Nähe ist; hat er das Papier kurz vorher verrutscht, springt es zurück |
 
 - **Neue Notiz:** auf der Startseite das Papier antippen. „Anpassen“ stellt Linienabstand, Farbe und Größe ein.
 - **Stifte:** antippen wählt aus, nochmal antippen öffnet Farbe, Stärke, Deckkraft und Stiftart: Kugelschreiber, Füller, Kalligrafie, Pinsel, Bleistift, Textmarker. Halten und ziehen sortiert sie um, „+“ legt weitere an.
@@ -48,10 +55,13 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
 - **Verschieben:** „Auswahl“ wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
 - **Saubere Formen:** Form zeichnen und den Stift am Ende kurz stillhalten.
+- **In Formen schreiben:** mit dem Text- oder Formwerkzeug hineintippen, oder die Form auswählen und nochmal antippen. Der Text sitzt mittig und wandert mit.
+- **Ohne Stift:** Einstellungen → Schreiben → „Mit dem Finger zeichnen“. Formen, Marker und Ausschnitt gehen auch so mit dem Finger, solange kein Stift benutzt wurde.
 - **PDF-Ausschnitt:** Rahmen um eine Abbildung ziehen und überall einfügen.
 - **Tabellen:** mit dem Textwerkzeug in eine Zelle tippen. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
 - **Seiten sortieren:** in der Seitenleiste oder der Übersicht eine Seite halten und an ihren Platz ziehen.
-- **Nur Papier** (Knopf mit den vier Ecken): blendet alle Leisten aus. Der Knopf oben rechts holt sie zurück.
+- **Vollbild:** blendet Kopfzeile und Seitenleiste aus, die Werkzeuge bleiben. Der Knopf in der Ecke holt alles zurück.
+- **Fenster:** Die Knöpfe rechts oben legen es ab, verkleinern oder schließen es. An der Kopfzeile lässt es sich ziehen. Wer lieber den Rahmen von KDE hat: Einstellungen → Aussehen.
 - **Flatten:** Menü rechts oben. „Geflattete PDF speichern“ lässt deine bearbeitbare Datei unberührt.
 
 **Bildschirmtastatur:** Sie erscheint, sobald du ein Textfeld mit Stift oder Finger antippst, und kann auch griechische Buchstaben und Formelzeichen.
@@ -72,8 +82,10 @@ Mit angesteckter Tastatur gehen auch diese Tasten: `P` Stift, `E` Radierer, `L` 
 
 Einstellungen → „Ablage“. Es gibt zwei Wege:
 
-- **Über pCloud Drive:** pCloud-Programm für Linux installieren und anmelden (startet es nicht, hilft meist `sudo apt install libfuse2t64`). Notizblatt gleicht den Notizordner mit `pCloudDrive/Notizblatt` ab, und du öffnest PDFs direkt aus pCloud.
-- **Direkt anmelden:** `sudo apt install rclone`, dann „Bei pCloud anmelden“. Dein Browser öffnet sich, Notizblatt sieht dein Passwort nicht.
+- **Über pCloud Drive:** pCloud-Programm für Linux installieren und anmelden (startet es nicht, hilft meist `sudo apt install libfuse2t64`). Notizblatt gleicht den Notizordner mit `pCloudDrive/Applications/Notizblatt` ab, und du öffnest PDFs direkt aus pCloud.
+- **Direkt anmelden:** `sudo apt install rclone`, dann „Bei pCloud anmelden“. Dein Browser öffnet sich, Notizblatt sieht dein Passwort nicht. Die Einstellungen kannst du dabei schließen.
+
+Ohne eigene Angabe liegen die Notizen in pCloud unter `Applications/Notizblatt`.
 
 Änderst du eine Datei an zwei Geräten gleichzeitig, bleiben beide Fassungen erhalten. Gelöschtes landet im Ordner `Papierkorb`.
 
@@ -85,6 +97,9 @@ bash tools/build.sh               # bauen, Ergebnis in ~/notizblatt/build
 bash tools/test-all.sh            # alle Tests
 (cd ~/notizblatt/build && cpack -G DEB)
 ```
+
+`tests/test_ui_crawl.cpp` tippt jeden Knopf an und schickt zufällige Eingaben. Mehr Zufallsläufe: `NB_MONKEYS=50 bash tools/test.sh test_ui_crawl:monkey`
+Bei wenig Speicher baut `build.sh` von selbst mit weniger Prozessen; fest einstellen mit `NB_JOBS=2`.
 
 Härtetest mit eigenen PDFs (die Originale werden nur gelesen): `NB_FILES=/pfad/zu/skripten ~/notizblatt/build/test_files`
 

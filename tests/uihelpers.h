@@ -2,6 +2,7 @@
 // Nachgestellte Eingaben für Oberflächentests: Stift, Finger, Maus.
 
 #include "helpers.h"
+#include "core/Platform.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 
@@ -138,16 +139,48 @@ struct Ui {
     }
 };
 
+// Fremdes Programm nachstellen: unter Linux ein Shellskript, unter Windows eine Stapeldatei
+inline QString fakeProgram(const QString &path, const QByteArray &sh, const QByteArray &bat)
+{
+#ifdef Q_OS_WIN
+    const QString p = path + ".bat";
+    const QByteArray text = "@echo off\r\n" + bat;
+    Q_UNUSED(sh)
+#else
+    const QString p = path;
+    const QByteArray text = "#!/bin/sh\n" + sh;
+    Q_UNUSED(bat)
+#endif
+    QFile f(p);
+    if (!f.open(QIODevice::WriteOnly) || f.write(text) != text.size())
+        return {};
+    f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return p;
+}
+
+inline QString ownName()
+{
+#ifdef Q_OS_WIN
+    QSettings::setDefaultFormat(QSettings::IniFormat); // nicht in die Registrierung
+    return QString::number(QCoreApplication::applicationPid());
+#else
+    return {};
+#endif
+}
+
 inline void waitPenIdle() { QTest::qWait(480); }
 
 #define UI_TEST_MAIN(Class)                                                                  \
     int main(int argc, char **argv)                                                          \
     {                                                                                        \
         static QTemporaryDir home;                                                           \
-        for (const char *v : {"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"}) \
+        for (const char *v : {"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "NB_HOME"}) \
             qputenv(v, home.path().toUtf8());                                                \
         QCoreApplication::setOrganizationName("NotizblattTest");                             \
-        QCoreApplication::setApplicationName("NotizblattTest");                              \
+        /* Windows kennt die XDG-Pfade nicht: dort trennt der Name die gleichzeitigen Läufe */ \
+        QCoreApplication::setApplicationName("NotizblattTest" + ownName());                  \
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, home.path());      \
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());         \
         QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough); \
         QApplication app(argc, argv);                                                        \
         app.setStyle("Fusion");                                                              \

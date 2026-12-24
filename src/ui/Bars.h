@@ -11,7 +11,7 @@ void paintPen(QPainter &p, const PenPreset &q, double cx, double top, double bot
 class PenTray : public QWidget {
     Q_OBJECT
 public:
-    static constexpr int kCell = 42;
+    static constexpr int kCell = 46;
     PenTray(ToolState *t, QWidget *parent);
     void setTurn(int degrees);            // 0 stehend, 90/-90 liegend an senkrechten Leisten
     bool vertical() const { return m_turn != 0; }
@@ -43,7 +43,7 @@ class Dock : public Surface {
     Q_OBJECT
 public:
     enum Edge { Top, Bottom, Left, Right };
-    static constexpr int kThick = 68, kGap = 10;
+    static constexpr int kThick = 72, kGap = 10;
     Dock(ToolState *t, QWidget *stage);
     IconButton *add(IconButton *b);
     void addLine();
@@ -86,7 +86,7 @@ public:
     QRect closeRect(int i) const;
     int current() const { return m_cur; }
     QSize sizeHint() const override;
-    QSize minimumSizeHint() const override { return {60, 52}; }
+    QSize minimumSizeHint() const override { return {60, 56}; }
 signals:
     void activated(int i);
     void closeRequested(int i);
@@ -96,6 +96,7 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
     void resizeEvent(QResizeEvent *) override { reveal(); }
 private:

@@ -74,6 +74,7 @@ public:
     double smoothing = 0.4;          // 0..0.9
     double pressureGamma = 1.0;      // <1 leichter, >1 fester aufdrücken
     bool fingerDraws = false;
+    bool twoFingerPan = false;       // ein einzelner Finger (oder Handballen) bewegt das Papier nicht
     bool holdToShape = true;
     Tool barrelTool = Tool::Eraser;  // Werkzeug, solange die Stifttaste gedrückt ist
     NewPageSettings newPage;

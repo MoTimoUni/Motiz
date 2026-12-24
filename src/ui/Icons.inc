@@ -113,3 +113,6 @@
 {"fold", "<path d='m7 20 5-5 5 5'/><path d='m7 4 5 5 5-5'/>"},
 {"docs", "<path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/><path d='M2 10h20'/>"},
 {"pics", "<path d='m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16'/><path d='M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2'/><circle cx='13' cy='7' r='1' fill='currentColor'/><rect x='8' y='2' width='14' height='14' rx='2'/>"},
+{"winmax", "<rect width='15' height='15' x='4.5' y='4.5' rx='2.5'/>"},
+{"winrestore", "<rect width='12' height='12' x='4' y='8' rx='2.5'/><path d='M8.5 4.5H17a2.5 2.5 0 0 1 2.5 2.5v8.5'/>"},
+{"winmin", "<path d='M5 12h14'/>"},

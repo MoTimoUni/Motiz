@@ -27,7 +27,7 @@ const QVector<QuickWheel::ActionInfo> &QuickWheel::available()
         {"extend", "sidenote", "Notizplatz"}, {"table", "table", "Tabelle"},       {"image", "image", "Bild"},
         {"snip", "snip", "Ausschnitt"},      {"paste", "paste", "Einfügen"},        {"fit", "fitwidth", "Seitenbreite"},
         {"search", "search", "Suchen"},      {"fullscreen", "fullscreen", "Vollbild"},
-        {"focus", "focus", "Nur Papier"},    {"overview", "grid", "Seitenübersicht"},
+        {"focus", "fullscreen", "Vollbild"}, {"overview", "grid", "Seitenübersicht"},
     };
     return a;
 }

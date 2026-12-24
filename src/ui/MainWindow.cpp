@@ -2,6 +2,7 @@
 
 #include "Keyboard.h"
 #include "Theme.h"
+#include "core/Platform.h"
 #include "pdf/PdfWriter.h"
 
 #include <QApplication>
@@ -21,19 +22,6 @@
 #include <QThreadPool>
 #include <QVBoxLayout>
 
-namespace {
-class Header : public QWidget {
-public:
-    using QWidget::QWidget;
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        p.fillRect(rect(), theme::colors().bar);
-        p.fillRect(0, height() - 1, width(), 1, theme::colors().border);
-    }
-};
-} // namespace
-
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolState(this)), m_sync(new SyncService(this))
 {
     setWindowTitle("Notizblatt");
@@ -51,8 +39,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_canvas = new Canvas(m_tools);
     m_side = new Sidebar(m_canvas);
     m_start = new StartPage;
-    m_header = new Header;
-    m_header->setFixedHeight(56);
+    m_header = new HeaderBar;
+    m_header->setFixedHeight(60);
+    connect(m_header, &HeaderBar::doubleTapped, this, &MainWindow::toggleMaximized);
     v->addWidget(m_header);
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_start);
@@ -77,16 +66,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_zoom = new ZoomPanel(m_canvas, root);
 
     auto *hl = new QHBoxLayout(m_header);
-    hl->setContentsMargins(6, 0, 6, 0);
-    hl->setSpacing(2);
+    hl->setContentsMargins(4, 0, 4, 0);
+    hl->setSpacing(0);
     buildHeader(hl);
     buildDock();
     buildPill();
     m_wheel = new QuickWheel(m_tools, m_stage);
     m_wheel->setVisible(QSettings().value("wheel/visible", true).toBool());
     m_selBar = new SelectionBar(m_canvas, m_stage, root);
-    // Ausgang aus „Nur Papier“
-    m_leave = new IconButton("focusexit", tr("Leisten wieder zeigen"), m_stage);
+    // Ausgang aus dem Vollbild
+    m_leave = new IconButton("fullexit", tr("Vollbild beenden"), m_stage);
+    m_leave->setSize(56, 26);
     m_leave->setObjectName("btn-leave");
     m_leave->setBacked(true);
     connect(m_leave, &QAbstractButton::clicked, this, [this] { setFocusMode(false); });
@@ -94,6 +84,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_overview = new Overview(m_canvas, root);
     m_toast = new Toast(root);
     m_keys = new Keyboard(root);
+    m_edges = new FrameEdges(root);
     m_stage->installEventFilter(this);
     root->installEventFilter(this);
     m_side->setVisible(QSettings().value("sidebar", true).toBool());
@@ -105,6 +96,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     connect(m_canvas, &Canvas::currentPageChanged, this, &MainWindow::refreshPageInfo);
     connect(m_canvas, &Canvas::addPageRequested, this, [this] { quickAddPage(true); });
     connect(m_canvas, &Canvas::message, this, [this](const QString &t) { toast(t); });
+    connect(m_canvas, &Canvas::fingerOnlyScrolls, this, [this] {
+        // Ohne Stift wirkt es sonst, als ließe sich nicht schreiben
+        const int n = QSettings().value("hint/finger").toInt();
+        if (n >= 2 || m_tools->fingerDraws)
+            return;
+        QSettings().setValue("hint/finger", n + 1);
+        m_toast->say(tr("Der Finger verschiebt das Papier. Ohne Stift schreiben?"), 7000, tr("Mit dem Finger schreiben"), [this] {
+            m_tools->fingerDraws = true;
+            m_tools->changed();
+            toast(tr("Der Finger schreibt jetzt, zwei Finger verschieben. Ändern: Einstellungen, Schreiben."), 5000);
+        });
+    });
     connect(m_canvas, &Canvas::textCopied, this, [this](const QString &t) { toast(tr("Kopiert: %1").arg(t.simplified().left(60))); });
     connect(m_canvas, &Canvas::contextMenuRequested, this, &MainWindow::contextMenu);
     connect(m_wheel, &QuickWheel::triggered, this, &MainWindow::trigger);
@@ -163,6 +166,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     refreshTools();
     refreshSaveState();
     showStart();
+    applyFrame();
     const QByteArray geo = QSettings().value("geometry").toByteArray();
     if (!geo.isEmpty())
         restoreGeometry(geo);
@@ -180,7 +184,9 @@ void MainWindow::buildHeader(QHBoxLayout *l)
 {
     const auto add = [&](const QString &icon, const QString &name, const std::function<void()> &f) {
         auto *b = new IconButton(icon, name);
-        connect(b, &QAbstractButton::clicked, this, f);
+        b->setSize(52);
+        if (f) // eine leere Funktion zu verbinden, beendet beim Antippen das Programm
+            connect(b, &QAbstractButton::clicked, this, f);
         l->addWidget(b);
         return b;
     };
@@ -198,13 +204,21 @@ void MainWindow::buildHeader(QHBoxLayout *l)
     connect(m_tabs, &TabStrip::closeRequested, this, &MainWindow::closeTab);
     connect(m_tabs, &TabStrip::menuRequested, this, &MainWindow::tabMenu);
     auto *plus = add("plus", tr("Neu oder öffnen"), {});
+    plus->setObjectName("btn-plus");
     connect(plus, &QAbstractButton::clicked, this, [this, plus] { newMenu(plus); });
     m_status = add("check", tr("Gespeichert"), [this] { statusMenu(); });
     m_status->setObjectName("btn-status");
     m_searchBtn = add("search", tr("Suchen"), [this] { trigger("search"); });
-    m_focusBtn = add("focus", tr("Nur Papier"), [this] { setFocusMode(true); });
+    m_focusBtn = add("fullscreen", tr("Vollbild"), [this] { setFocusMode(true); });
     m_menuBtn = add("more", tr("Menü"), [this] { mainMenu(); });
     m_menuBtn->setObjectName("btn-menu");
+    // Fensterknöpfe, so breit wie ein Finger und bis in die Ecke
+    l->addSpacing(10);
+    m_winMin = add("winmin", tr("Fenster ablegen"), [this] { showMinimized(); });
+    m_winMax = add("winrestore", tr("Fenster verkleinern"), [this] { toggleMaximized(); });
+    m_winMax->setObjectName("btn-winmax");
+    m_winClose = add("close", tr("Notizblatt schließen"), [this] { close(); });
+    m_winClose->setObjectName("btn-winclose");
 }
 
 IconButton *MainWindow::toolButton(const QString &icon, const QString &name, Tool t, PopupPanel *panel)
@@ -280,13 +294,13 @@ void MainWindow::buildPill()
     l->setSpacing(0);
     const auto icon = [&](const QString &ic, const QString &name, const std::function<void()> &f) {
         auto *b = new IconButton(ic, name);
-        b->setSize(44, 22);
+        b->setSize(52, 24);
         connect(b, &QAbstractButton::clicked, this, f);
         l->addWidget(b);
     };
     const auto text = [&](const std::function<void()> &f, const char *name) {
         auto *b = new TextButton("0", TextButton::Plain);
-        b->setHeightPx(44);
+        b->setHeightPx(52);
         b->setObjectName(name);
         b->setBare();
         connect(b, &QAbstractButton::clicked, this, f);
@@ -381,18 +395,26 @@ void MainWindow::placeAll()
     m_pill->setProperty("popupSide", up ? 0 : 1);
     m_pill->move((st.width() - m_pill->width()) / 2, up ? 10 : st.height() - m_pill->height() - 10);
     m_leave->resize(m_leave->sizeHint());
-    m_leave->move(st.width() - m_leave->width() - 12, 12);
+    // Ausgang in die erste Ecke, die Werkzeugleiste und Papier freilassen
+    const QPoint far(st.width() - m_leave->width() - 12, st.height() - m_leave->height() - 12);
+    for (const QPoint &c : {QPoint(far.x(), 12), QPoint(far.x(), far.y()), QPoint(12, 12), QPoint(12, far.y())}) {
+        m_leave->move(c);
+        if (!m_dock->geometry().adjusted(-6, -6, 6, 6).intersects(m_leave->geometry()))
+            break;
+    }
     QMargins in;
     if (!m_focus) {
         in = m_dock->reserve();
         const int ph = m_pill->height() + 20;
         up ? in.setTop(std::max(in.top(), ph)) : in.setBottom(std::max(in.bottom(), ph));
     } else {
-        in = QMargins(0, 12, 0, 12);
+        in = m_dock->reserve();
+        in.setTop(std::max(in.top(), 12));
+        in.setBottom(std::max(in.bottom(), 12));
     }
     in.setBottom(std::max(in.bottom(), keys + (keys ? 10 : 0)));
     m_canvas->setInsets(in);
-    m_wheel->setAvoid(m_focus ? QVector<QRect>{m_leave->geometry()} : QVector<QRect>{m_dock->geometry(), m_pill->geometry()});
+    m_wheel->setAvoid(m_focus ? QVector<QRect>{m_leave->geometry(), m_dock->geometry()} : QVector<QRect>{m_dock->geometry(), m_pill->geometry()});
     m_toast->setBottom(std::max(keys, inDocument() && !m_focus && !up ? m_pill->height() + 10 : 0) + 18);
     m_overview->setGeometry(centralWidget()->rect());
 }
@@ -411,14 +433,48 @@ void MainWindow::setFocusMode(bool on)
     }
     m_header->setVisible(!on);
     m_side->setVisible(!on && m_sideBtn->on());
-    m_dock->setVisible(!on);
     m_pill->setVisible(!on);
     m_leave->setVisible(on);
     m_leave->raise();
     centralWidget()->layout()->activate();
     placeAll();
     if (on)
-        toast(tr("Nur Papier. Der Knopf oben rechts holt die Leisten zurück."), 2600);
+        toast(tr("Vollbild. Der Knopf in der Ecke holt alles zurück."), 2600);
+}
+
+void MainWindow::applyFrame()
+{
+    const bool own = frame::own();
+    for (IconButton *b : {m_winMin, m_winMax, m_winClose})
+        b->setVisible(own);
+    if (bool(windowFlags() & Qt::FramelessWindowHint) != own) {
+        const bool shown = isVisible();
+        const Qt::WindowStates state = windowState();
+        setWindowFlag(Qt::FramelessWindowHint, own); // blendet das Fenster aus
+        if (shown) {
+            setWindowState(state);
+            show();
+        }
+    }
+    refreshWindowButtons();
+}
+
+void MainWindow::toggleMaximized()
+{
+    if (isFullScreen() || !isMaximized())
+        showMaximized();
+    else
+        showNormal();
+}
+
+void MainWindow::refreshWindowButtons()
+{
+    if (!m_edges)
+        return;
+    const bool big = isMaximized() && !isFullScreen();
+    m_winMax->setIconName(big ? "winrestore" : "winmax");
+    m_winMax->setName(big ? tr("Fenster verkleinern") : tr("Ganze Fläche"));
+    m_edges->refresh();
 }
 
 void MainWindow::toggleFullscreen()
@@ -471,7 +527,7 @@ void MainWindow::refreshSaveState()
     const bool failed = d && d->saveState() == Document::Failed, busy = d && (d->saveState() == Document::Saving || d->saveState() == Document::Dirty);
     const SyncService::State s = m_sync->state();
     // Ein Knopf für beides: erst zählt das Speichern, dann der Abgleich
-    m_status->setIconName(failed ? "warn" : busy ? "save" : s == SyncService::Error ? "cloudbad" : s == SyncService::Running ? "sync" : s == SyncService::Idle ? "cloudok" : "check");
+    m_status->setIconName(failed ? "warn" : busy ? "save" : s == SyncService::Error ? "cloudbad" : s == SyncService::NeedLogin ? "cloudoff" : s == SyncService::Running ? "sync" : s == SyncService::Idle ? "cloudok" : "check");
     m_status->setName(failed ? tr("Nicht gespeichert!") : busy ? tr("Speichert …") : s == SyncService::Off ? tr("Gespeichert") : m_sync->message());
     m_status->setAlert(failed || s == SyncService::Error);
     m_status->setVisible(d || s != SyncService::Off);
@@ -513,8 +569,7 @@ void MainWindow::showStart()
     m_overview->hide();
     m_start->refresh();
     m_stack->setCurrentIndex(0);
-    for (QWidget *w : {m_sideBtn, m_searchBtn, m_focusBtn})
-        w->hide();
+    arrangeHeader();
     m_home->setOn(true);
     PopupPanel::closeCurrent();
     refreshTabs();
@@ -537,8 +592,7 @@ void MainWindow::switchTo(int i)
         m_cur = i;
     }
     m_stack->setCurrentIndex(1);
-    for (QWidget *w : {m_sideBtn, m_searchBtn, m_focusBtn})
-        w->show();
+    arrangeHeader();
     m_home->setOn(false);
     refreshTabs();
     if (!same) {
@@ -564,7 +618,7 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
     connect(d, &Document::notice, this, [this](const QString &t) { toast(t, 7000); });
     connect(d, &Document::saved, this, [this](const QString &p) {
         StartPage::addRecent(p);
-        if (p.startsWith(paths::library() + "/"))
+        if (sys::under(p, paths::library()))
             m_sync->syncSoon();
     });
     m_docs.push_back({std::move(doc), {}, 0});
@@ -1106,6 +1160,7 @@ void MainWindow::openSettings(int page)
     connect(s, &Settings::wheelVisible, m_wheel, &QWidget::setVisible);
     connect(s, &Settings::dockEdge, this, [this](int e) { m_dock->setEdge(Dock::Edge(e)); });
     connect(s, &Settings::captions, m_dock, &Dock::setCaptions);
+    connect(s, &Settings::frameChanged, this, &MainWindow::applyFrame, Qt::QueuedConnection);
     connect(s, &Settings::libraryChanged, m_start, &StartPage::refresh);
     connect(s, &QObject::destroyed, m_start, &StartPage::refresh);
     s->open();
@@ -1153,8 +1208,10 @@ void MainWindow::statusMenu()
             m.sub = "…" + m.sub.right(51);
         l << m;
     }
-    MenuItem c{m_sync->state() == SyncService::Off ? "cloudoff" : "sync", m_sync->state() == SyncService::Off ? tr("pCloud verbinden") : tr("Mit pCloud abgleichen"), [this] {
-                   if (m_sync->state() == SyncService::Off)
+    const SyncService::State st = m_sync->state();
+    const bool open = st == SyncService::Off || st == SyncService::NeedLogin;
+    MenuItem c{open ? "cloudoff" : "sync", st == SyncService::Off ? tr("pCloud verbinden") : open ? tr("Bei pCloud anmelden") : tr("Mit pCloud abgleichen"), [this, open] {
+                   if (open)
                        return openSettings(Settings::Storage);
                    m_sync->syncNow();
                    toast(m_sync->message());
@@ -1184,7 +1241,7 @@ void MainWindow::mainMenu()
              refreshTools();
              refreshSaveState();
          }}
-      << MenuItem{isFullScreen() ? "fullexit" : "fullscreen", isFullScreen() ? tr("Vollbild beenden") : tr("Vollbild"), [this] { toggleFullscreen(); }}
+      << MenuItem{isFullScreen() ? "fullexit" : "fullscreen", isFullScreen() ? tr("Vollbild beenden") : tr("Vollbild"), [this] { inDocument() && !isFullScreen() ? setFocusMode(true) : toggleFullscreen(); }}
       << MenuItem{"settings", tr("Einstellungen"), [this] { openSettings(); }}
       << MenuItem{"help", tr("Hilfe zur Bedienung"), [this] { openSettings(Settings::Help); }}
       << MenuItem{} << MenuItem{"close", tr("Beenden"), [this] { close(); }};
@@ -1273,11 +1330,22 @@ void MainWindow::resizeEvent(QResizeEvent *e)
         m_side->hide();
         m_sideBtn->setOn(false);
     }
+    arrangeHeader();
+}
+
+void MainWindow::arrangeHeader()
+{
+    const bool doc = m_stack->currentIndex() == 1, room = width() >= 800; // beides steht auch im Menü und in der Seitenleiste
+    m_sideBtn->setVisible(doc);
+    m_searchBtn->setVisible(doc && room);
+    m_focusBtn->setVisible(doc && room);
 }
 
 void MainWindow::changeEvent(QEvent *e)
 {
     QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::WindowStateChange)
+        refreshWindowButtons();
     if (e->type() == QEvent::ActivationChange && isActiveWindow()) {
         for (Tab &t : m_docs)
             t.doc->checkExternalChange();
@@ -1311,6 +1379,8 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
     if ((o == m_stage || o == centralWidget()) && e->type() == QEvent::Resize) {
         if (o == m_stage)
             m_dock->place();
+        else
+            m_edges->refresh();
         placeAll();
         return false;
     }

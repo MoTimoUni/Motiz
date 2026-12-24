@@ -403,7 +403,7 @@ void Dock::place()
     m_tray->setTurn(m_edge == Left ? 90 : m_edge == Right ? -90 : 0);
 
     // Beschriftung, wenn alles hineinpasst; sonst erst ohne, dann schmaler, zuletzt rollen die Stifte
-    constexpr int kGrip = 24, kLine = 13;
+    constexpr int kGrip = 30, kLine = 11;
     int total = 0, tray = m_tray->contentLength() + 8;
     const auto measure = [&](bool cap, int size) {
         int s = kGrip + 8;
@@ -418,14 +418,14 @@ void Dock::place()
         }
         return s;
     };
-    total = measure(captions(), 48);
+    total = measure(captions(), 52);
     if (total + tray > room) {
-        total = measure(false, 44);
+        total = measure(false, 48);
         if (total + tray > room)
-            total = measure(false, 48);
+            total = measure(false, 52);
     }
     if (total + std::min(tray, 4 * PenTray::kCell) > room)
-        total = measure(false, 42);
+        total = measure(false, 46);
     tray = std::clamp(tray, 2 * PenTray::kCell, std::max(2 * PenTray::kCell, room - total));
     total += tray;
 
@@ -499,7 +499,7 @@ void Dock::paintEvent(QPaintEvent *e)
 TabStrip::TabStrip(QWidget *parent) : QWidget(parent)
 {
     setObjectName("tabs");
-    setFixedHeight(52);
+    setFixedHeight(56);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_hold.setSingleShot(true);
     m_hold.setInterval(480);
@@ -522,7 +522,7 @@ void TabStrip::setTabs(const QStringList &t, int cur)
 
 int TabStrip::natural(int i) const
 {
-    return std::clamp(QFontMetrics(theme::font(14, 650)).horizontalAdvance(m_titles[i]) + (i == m_cur ? 66 : 34), i == m_cur ? 130 : 84, 240);
+    return std::clamp(QFontMetrics(theme::font(14, 650)).horizontalAdvance(m_titles[i]) + (i == m_cur ? 72 : 34), i == m_cur ? 140 : 90, 250);
 }
 
 int TabStrip::total() const
@@ -535,7 +535,7 @@ int TabStrip::total() const
 
 double TabStrip::shrink() const { return std::clamp(double(width()) / std::max(1, total()), 0.62, 1.0); }
 
-QSize TabStrip::sizeHint() const { return {total(), 52}; }
+QSize TabStrip::sizeHint() const { return {total(), 56}; }
 
 QRect TabStrip::tabRect(int i) const
 {
@@ -543,13 +543,13 @@ QRect TabStrip::tabRect(int i) const
     const double k = shrink();
     for (int j = 0; j < i; ++j)
         x += (natural(j) + 4) * k;
-    return QRectF(x, 6, natural(i) * k, 40).toRect();
+    return QRectF(x, 5, natural(i) * k, 46).toRect();
 }
 
 QRect TabStrip::closeRect(int i) const
 {
     const QRect r = tabRect(i);
-    return {r.right() - 41, 4, 42, 44};
+    return {r.right() - 47, 2, 48, 52};
 }
 
 void TabStrip::reveal()
@@ -593,16 +593,16 @@ void TabStrip::paintEvent(QPaintEvent *)
         }
         p.setFont(theme::font(14, cur ? 650 : 550));
         p.setPen(cur ? c.text : c.dim);
-        const QRectF t = r.adjusted(16, 0, cur ? -42 : -14, 0);
+        const QRectF t = r.adjusted(16, 0, cur ? -48 : -14, 0);
         p.drawText(t, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(m_titles[i], Qt::ElideMiddle, int(t.width())));
         if (cur) {
             const QPointF x = QRectF(closeRect(i)).center();
             if (m_press == i && m_onClose) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(c.pressed);
-                p.drawEllipse(x, 15, 15);
+                p.drawEllipse(x, 18, 18);
             }
-            theme::icon(p, "close", x, 18, c.dim);
+            theme::icon(p, "close", x, 20, c.dim);
         }
     }
 }
@@ -612,6 +612,8 @@ void TabStrip::mousePressEvent(QMouseEvent *e)
     if (e->button() != Qt::LeftButton)
         return;
     m_press = tabAt(e->pos());
+    if (m_press < 0) // daneben gegriffen: die Kopfzeile verschiebt das Fenster
+        return e->ignore();
     m_onClose = m_press >= 0 && m_press == m_cur && closeRect(m_press).contains(e->pos());
     m_moved = m_long = false;
     m_start = e->position().x();
@@ -623,6 +625,8 @@ void TabStrip::mousePressEvent(QMouseEvent *e)
 
 void TabStrip::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_press < 0)
+        return e->ignore();
     const double d = e->position().x() - m_start;
     if (!m_moved && std::abs(d) > 9) {
         m_moved = true;
@@ -634,8 +638,18 @@ void TabStrip::mouseMoveEvent(QMouseEvent *e)
     }
 }
 
+void TabStrip::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    if (tabAt(e->pos()) < 0)
+        e->ignore();
+    else
+        mousePressEvent(e);
+}
+
 void TabStrip::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (m_press < 0)
+        e->ignore();
     m_hold.stop();
     const int i = m_press;
     const bool close = m_onClose, skip = m_moved || m_long;

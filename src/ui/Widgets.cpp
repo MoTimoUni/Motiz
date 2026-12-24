@@ -205,7 +205,9 @@ private:
             if (me->button() != Qt::LeftButton)
                 return false;
             Flick *f = find(w);
-            const bool stopped = m_fling.isActive() && f == m_f;
+            // Rollende Listen hält das Berühren nur an. Verliert der Bildschirm den Finger beim Wischen kurz,
+            // ist die nächste Berührung noch dasselbe Wischen und wählt nichts aus.
+            const bool stopped = (m_fling.isActive() && f == m_f) || (f && f == m_lastF && me->timestamp() - m_end < 200);
             m_fling.stop();
             m_f = f;
             if (!f)
@@ -234,7 +236,7 @@ private:
             if (!m_moved)
                 return m_own;
             const QPointF d = m_last - g;
-            const double dt = std::max<double>(1, double(me->timestamp() - m_time)) / 1000;
+            const double dt = std::max<double>(8, double(me->timestamp() - m_time)) / 1000;
             m_vel = m_vel * 0.55 + d / dt * 0.45;
             m_time = me->timestamp();
             m_last = g;
@@ -245,6 +247,12 @@ private:
             return false;
         m_hold.stop();
         if (m_moved) {
+            if (QLineF(me->globalPosition(), m_start).length() > 9) { // nicht nach langem Drücken
+                m_end = me->timestamp();
+                m_lastF = m_f;
+            }
+            const double v = std::hypot(m_vel.x(), m_vel.y());
+            m_vel *= std::min(1.0, 5000 / std::max(1.0, v));
             if (me->timestamp() - m_time < 70 && std::hypot(m_vel.x(), m_vel.y()) > 120) {
                 m_clock.start();
                 m_fling.start();
@@ -265,10 +273,10 @@ private:
             sendTo(v, QEvent::MouseButtonRelease, p);
         return true;
     }
-    QPointer<Flick> m_f;
+    QPointer<Flick> m_f, m_lastF;
     QPointer<QWidget> m_target;
     QPointF m_start, m_last, m_vel, m_pos;
-    quint64 m_time = 0;
+    quint64 m_time = 0, m_end = 0;
     bool m_own = false, m_moved = false, m_synthetic = false;
     QTimer m_fling, m_hold;
     QElapsedTimer m_clock;

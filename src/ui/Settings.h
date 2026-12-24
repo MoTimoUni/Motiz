@@ -5,7 +5,6 @@
 #include "core/Sync.h"
 #include "core/ToolState.h"
 
-class QProcess;
 class QStackedWidget;
 
 class Settings : public Sheet {
@@ -19,6 +18,7 @@ signals:
     void wheelVisible(bool on);
     void dockEdge(int edge);
     void captions(bool on);
+    void frameChanged();
     void libraryChanged();
 private:
     QWidget *page(const std::function<void(QVBoxLayout *)> &fill);
@@ -28,5 +28,4 @@ private:
     void help(QVBoxLayout *v);
     Segments *m_tabs;
     QStackedWidget *m_stack;
-    QProcess *m_login = nullptr;
 };

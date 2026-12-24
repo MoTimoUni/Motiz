@@ -1,5 +1,6 @@
 #include "Document.h"
 
+#include "Platform.h"
 #include "pdf/PdfWriter.h"
 
 #include <QCoreApplication>
@@ -19,7 +20,7 @@ namespace paths {
 
 QString library()
 {
-    const QString d = QSettings().value("library", QDir::homePath() + "/Notizblatt").toString();
+    const QString d = QSettings().value("library", sys::home() + "/Notizblatt").toString();
     QDir().mkpath(d);
     return d;
 }
@@ -492,8 +493,7 @@ bool Document::saveAs(const QString &path, QString *error)
 
 bool Document::rename(const QString &newTitle, QString *error)
 {
-    QString t = newTitle.trimmed();
-    t.replace(QLatin1Char('/'), QLatin1Char('-'));
+    const QString t = sys::safeName(newTitle);
     if (t.isEmpty() || t == title())
         return true;
     const QString to = QFileInfo(m_path).path() + "/" + t + ".pdf";

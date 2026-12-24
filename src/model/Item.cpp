@@ -1,5 +1,7 @@
 #include "Item.h"
 
+#include "core/Platform.h"
+
 #include <QCborArray>
 #include <QFont>
 #include <QPainter>
@@ -140,6 +142,81 @@ QVector<StrokePoint> sampleStroke(const QVector<StrokePoint> &keys, double step)
             const double t = double(j) / k;
             const QPointF q = j == k ? s.b : s.at(t);
             out << StrokePoint{float(q.x()), float(q.y()), float(keys[i].p + (keys[i + 1].p - keys[i].p) * t)};
+        }
+    }
+    return out;
+}
+
+QVector<StrokePoint> smoothStroke(const QVector<StrokePoint> &raw, double sigma)
+{
+    double total = 0;
+    for (int i = 1; i < raw.size(); ++i)
+        total += len(raw[i].pos() - raw[i - 1].pos());
+    sigma = std::min(sigma, total / 8); // i-Punkte und kurze Häkchen nicht verformen
+    if (raw.size() < 4 || sigma < 1e-3)
+        return raw;
+
+    // Gleichmäßig neu abtasten: sonst zählen Stellen doppelt, an denen der Stift langsam war
+    const int n = std::clamp(int(std::ceil(total / (sigma / 3))), 8, 200000);
+    const double h = total / n;
+    QVector<StrokePoint> u;
+    u.reserve(n + 1);
+    double done = 0;
+    for (int i = 1; i < raw.size(); ++i) {
+        const double d = len(raw[i].pos() - raw[i - 1].pos());
+        while (u.size() < n && d > 0 && u.size() * h <= done + d) {
+            const double t = std::clamp((u.size() * h - done) / d, 0.0, 1.0);
+            const QPointF q = raw[i - 1].pos() + (raw[i].pos() - raw[i - 1].pos()) * t;
+            u << StrokePoint{float(q.x()), float(q.y()), float(raw[i - 1].p + (raw[i].p - raw[i - 1].p) * t)};
+        }
+        done += d;
+    }
+    u << raw.last();
+    const int m = u.size();
+
+    // Ecken suchen: dort wird der Strich geteilt, jedes Stück für sich geglättet
+    QVector<int> cuts{0};
+    const int arm = 5; // rund 1,7 sigma
+    const auto turn = [&](int i) { return dot(unit(u[i].pos() - u[i - arm].pos()), unit(u[i + arm].pos() - u[i].pos())); };
+    for (int i = arm; i + arm < m; ++i) {
+        const double c = turn(i);
+        if (c > 0.3)
+            continue;
+        bool sharpest = true;
+        for (int j = std::max(arm, i - arm); j <= std::min(m - 1 - arm, i + arm) && sharpest; ++j)
+            sharpest = j == i || turn(j) > c || (turn(j) == c && j > i);
+        if (sharpest && i - cuts.last() > 2)
+            cuts << i;
+    }
+    cuts << m - 1;
+
+    // Kern vierter Ordnung: glättet Zittern, lässt aber Krümmung stehen (ein einfacher Gauß macht Kringel kleiner)
+    constexpr int R = 9; // drei sigma
+    double kern[R + 1];
+    for (int k = 0; k <= R; ++k) {
+        const double x = k / 3.0;
+        kern[k] = (1.5 - 0.5 * x * x) * std::exp(-0.5 * x * x);
+    }
+    QVector<StrokePoint> out = u;
+    for (int c = 0; c + 1 < cuts.size(); ++c) {
+        const int a = cuts[c], b = cuts[c + 1];
+        // An den Enden punktgespiegelt fortsetzen, damit sie an ihrem Platz bleiben
+        const auto at = [&](int i) -> QPointF {
+            if (i < a)
+                return u[a].pos() * 2 - u[std::min(b, 2 * a - i)].pos();
+            if (i > b)
+                return u[b].pos() * 2 - u[std::max(a, 2 * b - i)].pos();
+            return u[i].pos();
+        };
+        for (int i = a + 1; i < b; ++i) {
+            QPointF q = u[i].pos() * kern[0];
+            double w = kern[0], pr = u[i].p * kern[0];
+            for (int k = 1; k <= R; ++k) {
+                q += (at(i - k) + at(i + k)) * kern[k];
+                pr += (u[std::max(a, i - k)].p + u[std::min(b, i + k)].p) * kern[k];
+                w += 2 * kern[k];
+            }
+            out[i] = {float(q.x() / w), float(q.y() / w), float(std::clamp(pr / w, 0.0, 1.0))};
         }
     }
     return out;
@@ -583,8 +660,12 @@ static void shapeOps(const Item &it, DrawOps &ops)
 
 // ---------------------------------------------------------------- Text
 
+static double layoutText(const QString &text, const QString &family, double size, bool bold, bool italic,
+                         double width, QPainterPath *path, bool centered = false);
+
 static QFont itemFont(const QString &family, bool bold, bool italic)
 {
+    sys::loadFonts();
     QFont f(family == QLatin1String("Serif")  ? QStringLiteral("Noto Serif")
             : family == QLatin1String("Mono") ? QStringLiteral("DejaVu Sans Mono")
                                               : QStringLiteral("Noto Sans"));
@@ -600,7 +681,7 @@ static QFont itemFont(const QString &family, bool bold, bool italic)
 
 // Setzt Text mit Umbruch; path in Seitenkoordinaten relativ zu (0,0). Gibt die Höhe zurück.
 static double layoutText(const QString &text, const QString &family, double size, bool bold, bool italic,
-                         double width, QPainterPath *path)
+                         double width, QPainterPath *path, bool centered)
 {
     const QFont f = itemFont(family, bold, italic);
     const double k = size / 100.0;
@@ -620,7 +701,7 @@ static double layoutText(const QString &text, const QString &family, double size
                 break;
             line.setLineWidth(std::max(width / k, 20.0));
             if (path && !para.isEmpty())
-                raw.addText(0, y + line.ascent(), f, para.mid(line.textStart(), line.textLength()));
+                raw.addText(centered ? (width / k - line.naturalTextWidth()) / 2 : 0, y + line.ascent(), f, para.mid(line.textStart(), line.textLength()));
             y += line.height();
         }
         tl.endLayout();
@@ -636,6 +717,58 @@ double textHeight(const QString &text, const QString &family, double size, bool 
 }
 
 constexpr double kTextPad = 3;
+
+bool holdsText(const Item &it)
+{
+    return it.type == ItemType::Shape && it.isBox() && it.shape != ShapeKind::Brace && it.shape != ShapeKind::Axes;
+}
+
+QRectF shapeTextRect(const Item &s)
+{
+    // Ränder links, oben, rechts, unten als Anteil des Kastens
+    double l = 0, t = 0, r = 0, b = 0;
+    switch (s.shape) {
+    case ShapeKind::Ellipse: l = r = t = b = 0.146; break;
+    case ShapeKind::Triangle: l = r = 0.25; t = 0.5; break;
+    case ShapeKind::RightTriangle: t = 0.5; r = 0.5; break;
+    case ShapeKind::Diamond: l = r = t = b = 0.25; break;
+    case ShapeKind::Parallelogram: l = r = 0.22; break;
+    case ShapeKind::Trapezoid: l = r = 0.18; break;
+    case ShapeKind::Pentagon: l = r = 0.18; t = 0.3; b = 0.05; break;
+    case ShapeKind::Hexagon: l = r = 0.2; t = b = 0.1; break;
+    case ShapeKind::Octagon: l = r = t = b = 0.12; break;
+    case ShapeKind::Star: l = r = t = b = 0.32; break;
+    case ShapeKind::Cross: t = b = 0.33; break;
+    case ShapeKind::BlockArrow: t = b = 0.27; r = 0.22; break;
+    case ShapeKind::Bubble: b = 0.22; break;
+    case ShapeKind::Cloud: l = r = 0.16; t = 0.26; b = 0.16; break;
+    case ShapeKind::Cylinder: t = 0.24; b = 0.1; break;
+    default: break;
+    }
+    const double w = s.rect.width(), h = s.rect.height(), pad = kTextPad + s.width / 2;
+    QRectF q = s.rect.adjusted(l * w + pad, t * h + pad, -r * w - pad, -b * h - pad);
+    if (q.width() < 12)
+        q = QRectF(s.rect.center().x() - 6, q.y(), 12, q.height());
+    if (q.height() < 4)
+        q = QRectF(q.x(), s.rect.center().y() - 2, q.width(), 4);
+    return q;
+}
+
+ItemPtr withShapeText(Item it, const QString &text)
+{
+    it.text = text.trimmed().isEmpty() ? QString() : text;
+    if (it.text.isEmpty())
+        return finalize(std::move(it));
+    const QRectF room = shapeTextRect(it);
+    const double h = textHeight(it.text, it.family, it.fontSize, it.bold, it.italic, room.width());
+    if (h <= room.height() + 0.5)
+        return finalize(std::move(it));
+    // Der Platz ist ein fester Anteil der Höhe, abzüglich Rand
+    const double pad = 2 * (kTextPad + it.width / 2), share = std::max(0.1, (room.height() + pad) / it.rect.height());
+    QRectF r = it.rect;
+    r.setHeight(std::max(r.height(), (h + pad) / share));
+    return withRect(it, r);
+}
 
 static void textOps(Item &it, DrawOps &ops)
 {
@@ -691,6 +824,20 @@ int tableCellAt(const Item &t, const QPointF &page)
         if (tableCellRect(t, i).contains(p))
             return i;
     return -1;
+}
+
+static void shapeTextOps(const Item &it, DrawOps &ops)
+{
+    if (it.text.isEmpty() || !holdsText(it))
+        return;
+    const QRectF r = shapeTextRect(it);
+    QPainterPath p;
+    const double h = layoutText(it.text, it.family, it.fontSize, it.bold, it.italic, r.width(), &p, true);
+    DrawOp txt;
+    txt.color = it.color;
+    txt.path = it.boxTransform().map(p.translated(r.x(), r.center().y() - h / 2));
+    txt.path.setFillRule(Qt::WindingFill);
+    ops << txt;
 }
 
 static void tableOps(const Item &it, DrawOps &ops)
@@ -801,7 +948,7 @@ ItemPtr finalize(Item it)
     it.ops.clear();
     switch (it.type) {
     case ItemType::Stroke: strokeOps(it, it.ops); break;
-    case ItemType::Shape:  shapeOps(it, it.ops); break;
+    case ItemType::Shape:  shapeOps(it, it.ops); shapeTextOps(it, it.ops); break;
     case ItemType::Table:  tableOps(it, it.ops); break;
     case ItemType::Text:   textOps(it, it.ops); break;
     case ItemType::Image:
@@ -888,7 +1035,7 @@ ItemPtr transformed(const Item &src, const QTransform &t)
         const QSizeF sz(it.rect.width() * kx, it.rect.height() * ky);
         it.rect = QRectF(c.x() - sz.width() / 2, c.y() - sz.height() / 2, sz.width(), sz.height());
         it.angle = std::remainder(it.angle + rot, 360.0);
-        if (scales && (it.type == ItemType::Text || it.type == ItemType::Table))
+        if (scales && (it.type == ItemType::Text || it.type == ItemType::Table || (it.type == ItemType::Shape && !it.text.isEmpty())))
             it.fontSize = std::clamp(it.fontSize * s, 1.0, 800.0);
     }
     for (QRectF &q : it.quads)
@@ -1298,9 +1445,10 @@ QCborMap Item::toCbor() const
         m[KCells] = t;
         m[KHeader] = headerRow;
     }
-    if (type == ItemType::Text)
+    const bool label = type == ItemType::Shape && !text.isEmpty();
+    if (type == ItemType::Text || label)
         m[KText] = text;
-    if (type == ItemType::Text || type == ItemType::Table) {
+    if (type == ItemType::Text || type == ItemType::Table || label) {
         m[KFamily] = family;
         m[KFontSize] = fontSize;
         if (bold) m[KBold] = true;

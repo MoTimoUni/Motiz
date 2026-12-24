@@ -1,6 +1,7 @@
 #pragma once
 #include "Bars.h"
 #include "Canvas.h"
+#include "Frame.h"
 #include "Panels.h"
 #include "QuickWheel.h"
 #include "SelectionBar.h"
@@ -20,6 +21,8 @@ class Keyboard;
 class MainWindow : public QMainWindow {
     Q_OBJECT
     friend class TestUiMore;
+    friend class TestUiCrawl;
+    friend class TestUiTouch;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
@@ -100,7 +103,11 @@ private:
     void pageMenu(QWidget *anchor);
     void contextMenu(const QPoint &pos);
     void toggleFullscreen();
-    void setFocusMode(bool on);             // nur Papier
+    void setFocusMode(bool on);             // Vollbild: nur Papier und Werkzeuge
+    void applyFrame();                      // eigener Fensterrahmen oder der des Systems
+    void toggleMaximized();
+    void refreshWindowButtons();
+    void arrangeHeader();                   // auf schmalen Fenstern weniger Knöpfe
     void showOverview();
     void toastUndo(const QString &text);
     QVector<int> targetPages() const;
@@ -110,7 +117,9 @@ private:
     std::vector<Tab> m_docs;
     int m_cur = -1;
 
-    QWidget *m_header, *m_stage;
+    HeaderBar *m_header;
+    QWidget *m_stage;
+    FrameEdges *m_edges = nullptr;
     TabStrip *m_tabs;
     QStackedWidget *m_stack;
     Canvas *m_canvas;
@@ -123,7 +132,7 @@ private:
     Overview *m_overview;
     Toast *m_toast;
     Keyboard *m_keys;
-    IconButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_status, *m_searchBtn, *m_focusBtn, *m_menuBtn, *m_insert, *m_leave;
+    IconButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_status, *m_searchBtn, *m_focusBtn, *m_menuBtn, *m_insert, *m_leave, *m_winMin, *m_winMax, *m_winClose;
     TextButton *m_pageBtn, *m_zoomBtn;
     QHash<int, IconButton *> m_toolButtons;
     bool m_focus = false, m_wasFull = false;

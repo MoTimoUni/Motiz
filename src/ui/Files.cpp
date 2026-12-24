@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Tiles.h"
 #include "core/Document.h"
+#include "core/Platform.h"
 #include "core/Sync.h"
 
 #include <QContextMenuEvent>
@@ -19,6 +20,9 @@
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <QStyledItemDelegate>
 
 using theme::colors;
@@ -247,16 +251,34 @@ QVector<Place> places()
         if (!p.path.isEmpty() && QFileInfo(p.path).isDir() && std::none_of(l.begin(), l.end(), [&](const Place &q) { return q.path == p.path; }))
             l << p;
     }
+#ifdef Q_OS_WIN
+    // USB-Sticks und weitere Platten. Netzlaufwerke fehlen, weil ein gerade nicht erreichbares alles aufhält.
+    const QString system = qEnvironmentVariable("SystemDrive", "C:").toUpper() + "/";
+    for (const QFileInfo &f : QDir::drives()) {
+        const QString root = f.absoluteFilePath();
+        const UINT type = GetDriveTypeW(reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(root).utf16()));
+        if (root == system || root == drive || (type != DRIVE_REMOVABLE && type != DRIVE_FIXED))
+            continue;
+        if (const QStorageInfo v(root); v.isValid() && v.isReady())
+            l << Place{"usb", v.name().isEmpty() ? root.left(2) : QStringLiteral("%1 (%2)").arg(v.name(), root.left(2)), root};
+    }
+#else
     for (const QStorageInfo &v : QStorageInfo::mountedVolumes())
         if (v.isValid() && v.isReady() && (v.rootPath().startsWith("/media/") || v.rootPath().startsWith("/run/media/")))
             l << Place{"usb", v.displayName(), v.rootPath()};
+#endif
     return l;
 }
 
 QString shortPath(const QString &path)
 {
-    const QString h = QDir::homePath();
-    return path == h ? QStringLiteral("~") : path.startsWith(h + "/") ? "~" + path.mid(h.size()) : path;
+    const QString h = sys::home();
+#ifdef Q_OS_WIN
+    // Das Zeichen ~ ist dort unbekannt: im persönlichen Ordner reicht der Teil dahinter
+    return QDir::toNativeSeparators(sys::under(path, h) ? path.mid(h.size() + 1) : path);
+#else
+    return path == h ? QStringLiteral("~") : sys::under(path, h) ? "~" + path.mid(h.size()) : path;
+#endif
 }
 
 QVector<QFileInfo> listFolder(const QString &dir, const QStringList &patterns)
@@ -344,7 +366,7 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
     m_mk = new IconButton("newfolder", tr("Neuer Ordner"));
     connect(m_mk, &QAbstractButton::clicked, this, [this] {
         Sheet::ask(this, tr("Neuer Ordner"), {}, {}, tr("Anlegen"), [this](const QString &n) {
-            const QString name = n.trimmed().replace('/', '-');
+            const QString name = sys::safeName(n);
             if (!name.isEmpty() && QDir(m_dir).mkdir(name))
                 enter(m_dir + "/" + name);
         });
@@ -367,10 +389,10 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
         m_name->setObjectName("pick-name");
         right->addWidget(m_name);
         addButton(tr("Hier speichern"), TextButton::Primary, [this] {
-            const QString n = m_name->text().trimmed().replace('/', '-');
+            const QString n = sys::safeName(m_name->text());
             if (n.isEmpty())
                 return m_name->setFocus();
-            accept(m_dir + "/" + n + (n.endsWith(".pdf", Qt::CaseInsensitive) ? "" : ".pdf"));
+            accept(QDir(m_dir).filePath(n) + (n.endsWith(".pdf", Qt::CaseInsensitive) ? "" : ".pdf"));
         });
     } else if (m == Folder) {
         addButton(tr("Diesen Ordner nehmen"), TextButton::Primary, [this] { accept(m_dir); });
@@ -385,7 +407,7 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
 
 void FilePicker::enter(const QString &dir)
 {
-    m_dir = dir;
+    m_dir = dir.isEmpty() ? dir : QDir::cleanPath(dir);
     fill();
     m_grid->verticalScrollBar()->setValue(0);
 }
@@ -397,7 +419,7 @@ void FilePicker::fill()
     TextButton *best = nullptr;
     int len = -1;
     for (const auto &p : std::as_const(m_places)) {
-        const bool in = p.first == m_dir || (!p.first.isEmpty() && m_dir.startsWith(p.first + "/"));
+        const bool in = p.first == m_dir || sys::under(m_dir, p.first);
         if (in && p.first.size() > len) {
             len = int(p.first.size());
             best = p.second;
@@ -412,7 +434,7 @@ void FilePicker::fill()
     } else {
         l = listFolder(m_dir, m_mode == Image ? images : m_mode == Folder ? QStringList{} : QStringList{"*.pdf"});
     }
-    m_up->setVisible(!m_dir.isEmpty() && m_dir != "/");
+    m_up->setVisible(!m_dir.isEmpty() && !QDir(m_dir).isRoot());
     m_crumb->setText(m_dir.isEmpty() ? tr("Zuletzt benutzt") : shortPath(m_dir));
     m_grid->setFiles(l);
     m_grid->setVisible(!l.isEmpty());

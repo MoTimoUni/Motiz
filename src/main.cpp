@@ -8,12 +8,18 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSettings>
-#include <QSocketNotifier>
 #include <QTranslator>
+#ifdef Q_OS_WIN
+#include <QSessionManager>
+#include <qt_windows.h>
+#else
+#include <QSocketNotifier>
 #include <csignal>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
+#ifndef Q_OS_WIN
 // Beim Abmelden oder Herunterfahren schickt das System SIGTERM: dann ordentlich speichern statt sterben.
 static int g_sig[2];
 static void onSignal(int)
@@ -21,6 +27,7 @@ static void onSignal(int)
     const char c = 1;
     [[maybe_unused]] const auto n = ::write(g_sig[0], &c, 1);
 }
+#endif
 
 // Läuft Notizblatt schon, werden die Dateien dort als Tab geöffnet.
 static bool handOver(const QString &name, const QStringList &files)
@@ -29,6 +36,9 @@ static bool handOver(const QString &name, const QStringList &files)
     s.connectToServer(name);
     if (!s.waitForConnected(300))
         return false;
+#ifdef Q_OS_WIN
+    AllowSetForegroundWindow(ASFW_ANY); // sonst blinkt das offene Fenster nur in der Taskleiste
+#endif
     s.write(files.join('\n').toUtf8() + '\0');
     s.waitForBytesWritten(1000);
     s.disconnectFromServer();
@@ -47,7 +57,8 @@ int main(int argc, char **argv)
     app.setWindowIcon(QIcon::fromTheme("notizblatt"));
     QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany)); // Kommazahlen passend zur deutschen Oberfläche
     QTranslator qt;
-    if (qt.load(QLocale(QLocale::German), "qtbase", "_", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+    const QString words = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+    if (qt.load(QLocale(QLocale::German), "qtbase", "_", words) || qt.load(QLocale(QLocale::German), "qt", "_", words))
         app.installTranslator(&qt);
 
     QCommandLineParser cl;
@@ -60,7 +71,7 @@ int main(int argc, char **argv)
     for (const QString &f : cl.positionalArguments())
         files << QFileInfo(f).absoluteFilePath();
 
-    const QString name = "notizblatt-" + qEnvironmentVariable("USER", "user");
+    const QString name = "notizblatt-" + qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME", "user"));
     if (handOver(name, files))
         return 0;
     QLocalServer::removeServer(name);
@@ -81,6 +92,10 @@ int main(int argc, char **argv)
         });
         QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
     });
+#ifdef Q_OS_WIN
+    // Abmelden oder Herunterfahren: Windows fragt vorher, dann sichern. Beendet wird erst, wenn es dabei bleibt.
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &w, [&w](QSessionManager &) { w.closeAll(); }, Qt::DirectConnection);
+#else
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sig) == 0) {
         auto *n = new QSocketNotifier(g_sig[1], QSocketNotifier::Read, &w);
         QObject::connect(n, &QSocketNotifier::activated, &w, [&w, n] {
@@ -91,6 +106,7 @@ int main(int argc, char **argv)
         for (int s : {SIGTERM, SIGINT, SIGHUP})
             std::signal(s, onSignal);
     }
+#endif
     // Auf dem Tablet zählt jeder Zentimeter: beim ersten Start gleich die ganze Fläche nehmen
     if (QSettings().contains("geometry"))
         w.show();

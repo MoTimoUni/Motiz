@@ -1,0 +1,73 @@
+# Baut, testet und verpackt Notizblatt für Windows. Das Installationsprogramm hängt danach am Lauf unter „Artifacts“.
+name: Windows
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: 300M
+      NB_KEEP: ${{ github.workspace }}\bilder
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-qt6-translations
+            mingw-w64-ucrt-x86_64-libmupdf
+            mingw-w64-ucrt-x86_64-rclone
+            mingw-w64-ucrt-x86_64-nsis
+      - uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
+      - name: Bauen
+        run: mkdir -p bilder && bash tools/windows.sh bauen
+      - name: Testen
+        id: test
+        run: bash tools/windows.sh testen
+        continue-on-error: true # Paket und Probe trotzdem; am Ende schlägt der Lauf fehl
+      - name: Verpacken
+        run: bash tools/windows.sh packen
+      - name: Installieren und starten
+        id: probe
+        shell: powershell
+        run: packaging\windows\probe.ps1 -Setup (Get-Item paket\*-Setup.exe).FullName -Bild "$env:GITHUB_WORKSPACE\bilder\probe.png"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Notizblatt-Windows
+          path: paket/*-Setup.exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Pruefung
+          path: |
+            bilder/
+            build-windows/testlogs*/
+          retention-days: 7
+      - name: Ergebnis
+        if: steps.test.outcome != 'success' || steps.probe.outcome != 'success'
+        run: echo "Tests ${{ steps.test.outcome }}, Probe ${{ steps.probe.outcome }}"; exit 1

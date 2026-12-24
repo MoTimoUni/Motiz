@@ -27,6 +27,59 @@ private slots:
     }
     void init() { d = std::make_unique<QTemporaryDir>(); }
 
+    void smoothingRemovesStairs()
+    {
+        // Maus und Touch liefern ganze Pixel: aus einem Bogen werden Treppchen (gesehen am ersten Tag auf dem Surface)
+        QVector<StrokePoint> raw;
+        for (int i = 0; i <= 900; ++i) {
+            const double t = i / 900.0;
+            raw << StrokePoint{float(std::round(400 * t)), float(std::round(60 * std::sin(t * 6))), 0.5f};
+        }
+        const auto wobble = [](const QVector<StrokePoint> &p) { // Summe aller Richtungswechsel
+            double w = 0, prev = 0;
+            bool first = true;
+            for (int i = 1; i < p.size(); ++i) {
+                const QPointF v = p[i].pos() - p[i - 1].pos();
+                if (std::hypot(v.x(), v.y()) < 1e-6)
+                    continue;
+                const double a = std::atan2(v.y(), v.x());
+                if (!first)
+                    w += std::abs(std::remainder(a - prev, 2 * M_PI));
+                prev = a;
+                first = false;
+            }
+            return w;
+        };
+        const auto s = smoothStroke(raw, 3);
+        QVERIFY2(wobble(s) < 0.1 * wobble(raw), qPrintable(QStringLiteral("%1 statt %2").arg(wobble(s)).arg(wobble(raw))));
+        for (const StrokePoint &p : s)
+            QVERIFY(std::abs(p.y - 60 * std::sin(p.x / 400 * 6)) < 1.0);
+        QCOMPARE(s.first().pos(), raw.first().pos());
+        QCOMPARE(s.last().pos(), raw.last().pos());
+    }
+    void smoothingKeepsHandwriting()
+    {
+        // Kringel in Schriftgröße (Radius 5 Pixel) behält seine Größe
+        QVector<StrokePoint> ring;
+        for (int i = 0; i <= 100; ++i)
+            ring << StrokePoint{float(5 * std::cos(i * 0.0628 * 2)), float(5 * std::sin(i * 0.0628 * 2)), 0.5f};
+        const auto r = smoothStroke(ring, 3);
+        for (int i = r.size() / 4; i < r.size() * 3 / 4; ++i)
+            QVERIFY2(std::abs(std::hypot(r[i].x, r[i].y) - 5) < 0.4, qPrintable(QString::number(std::hypot(r[i].x, r[i].y))));
+        // Spitze Ecke bleibt spitz
+        QVector<StrokePoint> v;
+        for (int i = 0; i <= 40; ++i)
+            v << StrokePoint{float(i), float(std::abs(i - 20) * 2), 0.5f};
+        double best = 99;
+        for (const StrokePoint &p : smoothStroke(v, 3))
+            best = std::min<double>(best, std::hypot(p.x - 20, p.y));
+        QVERIFY2(best < 0.8, qPrintable(QString::number(best)));
+        // Punkt und kurzes Häkchen bleiben, wo sie sind
+        const QVector<StrokePoint> dot{{5, 5, 0.5f}, {5.2f, 5, 0.5f}, {5.3f, 5.1f, 0.5f}, {5.3f, 5.3f, 0.5f}};
+        for (const StrokePoint &p : smoothStroke(dot, 3))
+            QVERIFY(std::hypot(p.x - 5.2, p.y - 5.1) < 0.4);
+    }
+
     void undoRedo()
     {
         auto doc = openFile(foreignPdf(3));
@@ -167,7 +220,9 @@ private slots:
     {
         DocState st;
         st.pages << blankPage(Template::Grid);
-        Document doc(st, "/proc/gibtsnicht/Notiz.pdf");
+        // Der "Ordner" ist eine Datei: dorthin lässt sich auf keinem System speichern
+        paths::writeAtomically(d->filePath("sperre"), "x", nullptr);
+        Document doc(st, d->filePath("sperre/Notiz.pdf"));
         doc.setAutosave(false);
         doc.addItems(0, {makeStroke(PenKind::Ballpoint, {50, 50}, Qt::black, 2)});
         QVERIFY(!doc.saveNow());
