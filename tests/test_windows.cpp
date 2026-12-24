@@ -2,8 +2,6 @@
 // bis zur App, wie auf einem echten Tablet. Braucht einen Bildschirm: QT_QPA_PLATFORM=windows test_windows
 #include "uihelpers.h"
 
-#include "ui/Frame.h"
-
 #include <QLibrary>
 #include <QThread>
 #include <qt_windows.h>
@@ -56,8 +54,11 @@ class TestWindows : public QObject {
     }
     static bool stroke(Ui &u, void *dev, POINTER_INPUT_TYPE type, QPointF a, QPointF b, int steps = 24)
     {
+        return stroke(dev, type, native(u, a), native(u, b), steps); // vorher umrechnen: Beim Fensterschieben wandert der Bezug mit
+    }
+    static bool stroke(void *dev, POINTER_INPUT_TYPE type, POINT from, POINT to, int steps = 24)
+    {
         constexpr DWORD on = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
-        const POINT from = native(u, a), to = native(u, b); // vorher umrechnen: Beim Fensterschieben wandert der Bezug mit
         // Eigener Faden: Solange Windows ein Fenster verschiebt, steht die App in dessen Schleife und könnte nicht loslassen
         bool ok = true;
         const std::unique_ptr<QThread> hand(QThread::create([&] {
@@ -108,8 +109,10 @@ private slots:
         QTRY_COMPARE(u.items(), 1);
         const auto &pts = u.last()->pts;
         QVERIFY(QLineF(pts.first().pos(), {120, 120}).length() < 2 && QLineF(pts.last().pos(), {320, 180}).length() < 2);
-        qInfo("Druck %.2f bis %.2f", pts.first().p, pts.last().p);
-        QVERIFY(pts.last().p > pts.first().p + 0.2);
+        // Beim Abheben läuft der Strich dünn aus, am stärksten ist er kurz davor
+        const float most = std::max_element(pts.begin(), pts.end(), [](const auto &a, const auto &b) { return a.p < b.p; })->p;
+        qInfo("Druck %.2f bis %.2f", pts.first().p, most);
+        QVERIFY(std::abs(pts.first().p - 0.2) < 0.06 && most > 0.75);
         u.shot("win-stift");
     }
     void fingerMovesPaper()
@@ -144,23 +147,43 @@ private slots:
         QVERIFY(tap(u, u.mid(max)));
         QTRY_VERIFY(!u.w->isMaximized());
     }
+    void systemMoveIgnoresFinger()
+    {
+        // Darum verschiebt HeaderBar das Fenster beim Finger selbst. Kann Windows es eines Tages, fällt es hier auf.
+        struct Bar : QWidget {
+            void mousePressEvent(QMouseEvent *) override { started = windowHandle()->startSystemMove(); }
+            bool started = false;
+        } bar;
+        bar.setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        bar.setGeometry(100, 100, 300, 200);
+        bar.show();
+        QVERIFY(QTest::qWaitForWindowActive(&bar));
+        const QPoint was = bar.pos();
+        const auto px = [&](QPoint p) { p = (QPointF(bar.mapToGlobal(p)) * bar.devicePixelRatioF()).toPoint(); return POINT{p.x(), p.y()}; };
+        QVERIFY(stroke(g_in.touch, PT_TOUCH, px({150, 100}), px({230, 160})));
+        QTest::qWait(300);
+        qInfo() << "Windows selbst: begonnen" << bar.started << "von" << was << "nach" << bar.pos();
+        QVERIFY(bar.started);
+        QCOMPARE(bar.pos(), was);
+    }
     void fingerMovesWindow()
     {
         Ui u({800, 560});
         u.note();
         QVERIFY(ready(u));
-        QWidget *bar = u.w->findChild<HeaderBar *>();
-        QVERIFY(bar);
-        QPoint free(-1, -1); // Stelle in der Kopfzeile ohne Knopf
-        for (int x = bar->width() - 1; x > 0 && free.x() < 0; --x)
-            if (!bar->childAt(x, bar->height() / 2))
-                free = bar->mapTo(u.w.get(), QPoint(x, bar->height() / 2));
-        QVERIFY(free.x() >= 0);
+        const QPoint free = u.headerGrip();
+        QVERIFY(!free.isNull());
         const QPoint was = u.w->pos();
         QVERIFY(stroke(u, g_in.touch, PT_TOUCH, free, QPointF(free) + QPointF(70, 50)));
         QTest::qWait(300);
         qInfo() << "Fenster von" << was << "nach" << u.w->pos();
-        QVERIFY(QLineF(was, u.w->pos()).length() > 30);
+        QVERIFY(QLineF(was + QPoint(70, 50), u.w->pos()).length() < 6);
+        // Größer ziehen an der Ecke unten rechts
+        const QSize size = u.w->size();
+        const QPointF corner(size.width() - 14, size.height() - 14);
+        QVERIFY(stroke(u, g_in.touch, PT_TOUCH, corner, corner + QPointF(60, 40)));
+        qInfo() << "Größe von" << size << "nach" << u.w->size();
+        QVERIFY(std::abs(u.w->width() - size.width() - 60) < 6 && std::abs(u.w->height() - size.height() - 40) < 6);
     }
 };
 

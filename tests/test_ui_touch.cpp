@@ -639,6 +639,43 @@ private slots:
         QVERIFY(u.w->isVisible() && !(u.w->windowFlags() & Qt::FramelessWindowHint));
         QVERIFY(!max->isVisible() && !close->isVisible());
     }
+    void fingerDragsWindow()
+    {
+        // Der Testbildschirm verschiebt Fenster so wenig wie Windows beim Finger: Dann macht es die App
+        Ui u({1000, 700});
+        u.note();
+        const QPoint grip = u.headerGrip();
+        QVERIFY(!grip.isNull());
+        u.w->move(200, 200);
+        QWindow *win = u.w->windowHandle();
+        // Die Punkte zählen im Fenster, das mitwandert: daher jedes Mal vom Bildschirm aus umrechnen
+        const auto drag = [&](QPoint at, QPoint by) {
+            const QPoint from = u.w->mapToGlobal(at);
+            QTest::touchEvent(win, Ui::finger()).press(1, at);
+            for (int i = 1; i <= 10; ++i) {
+                QTest::touchEvent(win, Ui::finger()).move(1, u.w->mapFromGlobal(from + by * i / 10));
+                QTest::qWait(5);
+            }
+            QTest::touchEvent(win, Ui::finger()).release(1, u.w->mapFromGlobal(from + by));
+            QTest::qWait(10);
+        };
+        drag(grip, {120, 80});
+        QCOMPARE(u.w->pos(), QPoint(320, 280));
+        drag(grip, {0, -900}); // nicht über den oberen Rand hinaus
+        QCOMPARE(u.w->pos().y(), u.w->screen()->availableGeometry().top());
+        // An der Ecke größer ziehen, und nicht kleiner, als der Inhalt erlaubt
+        drag({u.w->width() - 12, u.w->height() - 12}, {100, 60});
+        QCOMPARE(u.w->size(), QSize(1100, 760));
+        drag({u.w->width() - 12, u.w->height() - 12}, {-1080, -740});
+        QVERIFY(u.w->width() >= u.w->minimumSizeHint().width() && u.w->height() >= u.w->minimumSizeHint().height());
+        // Aus der vollen Fläche herausziehen
+        u.w->resize(1000, 700);
+        u.w->showMaximized();
+        QTest::qWait(30);
+        drag(grip, {0, 200});
+        QVERIFY(!u.w->isMaximized());
+        QCOMPARE(u.w->size(), QSize(1000, 700));
+    }
     void everythingIsBigEnough()
     {
         // Jeder sichtbare Knopf hat mindestens 44 Punkte in beiden Richtungen, das sind rund 8 mm

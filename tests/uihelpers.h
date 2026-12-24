@@ -3,6 +3,7 @@
 
 #include "helpers.h"
 #include "core/Platform.h"
+#include "ui/Frame.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 
@@ -127,6 +128,15 @@ struct Ui {
         QCoreApplication::processEvents();
     }
     void touchTap(const QPoint &p, int holdMs = 0) { touchDrag(p, p, holdMs); }
+    // Freie Stelle in der Kopfzeile, ohne Knopf und nicht auf dem Fensterrand
+    QPoint headerGrip() const
+    {
+        const auto *bar = w->findChild<HeaderBar *>();
+        for (int x = bar->width() - 1; x > 0; --x)
+            if (const QPoint p = bar->mapTo(w.get(), QPoint(x, bar->height() / 2)); w->childAt(p) == bar)
+                return p;
+        return {};
+    }
     QPoint mid(const QWidget *x) const { return x->mapTo(w.get(), x->rect().center()); }
     template <class T = QWidget> T *find(const char *name) const { return w->findChild<T *>(name); }
     void shot(const QString &name, QWidget *what = nullptr)

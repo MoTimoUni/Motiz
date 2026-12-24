@@ -20,11 +20,12 @@ protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
-    void mouseReleaseEvent(QMouseEvent *) override { m_down = false; }
+    void mouseReleaseEvent(QMouseEvent *) override { m_down = m_drag = false; }
     void mouseDoubleClickEvent(QMouseEvent *e) override;
 private:
-    QPointF m_at;
-    bool m_down = false;
+    void dragTo(const QPointF &global);
+    QPointF m_at, m_grab; // Aufsetzpunkt; gegriffene Stelle im Fenster
+    bool m_down = false, m_drag = false;
 };
 
 // Greifbare Fensterkanten, nur solange das Fenster nicht die ganze Fläche füllt

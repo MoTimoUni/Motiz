@@ -4,6 +4,8 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointingDevice>
+#include <QScreen>
 #include <QSettings>
 #include <QWindow>
 
@@ -11,6 +13,17 @@ using theme::colors;
 
 bool frame::own() { return QSettings().value("window/own", true).toBool(); }
 void frame::setOwn(bool on) { QSettings().setValue("window/own", on); }
+
+// Windows hört beim Verschieben und Vergrößern nur auf die Maus. Mit Finger und Stift bewegt die App das Fenster dann selbst.
+static bool systemDrags(const QMouseEvent *e)
+{
+#ifdef Q_OS_WIN
+    return e->pointingDevice() && e->pointingDevice()->type() == QInputDevice::DeviceType::Mouse;
+#else
+    Q_UNUSED(e)
+    return true;
+#endif
+}
 
 void HeaderBar::paintEvent(QPaintEvent *)
 {
@@ -22,21 +35,43 @@ void HeaderBar::paintEvent(QPaintEvent *)
 void HeaderBar::mousePressEvent(QMouseEvent *e)
 {
     m_down = e->button() == Qt::LeftButton;
+    m_drag = false;
     m_at = e->globalPosition();
 }
 
 void HeaderBar::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_drag)
+        return dragTo(e->globalPosition());
     if (!m_down || !frame::own() || window()->isFullScreen() || QLineF(m_at, e->globalPosition()).length() < 12)
         return;
     m_down = false;
-    if (QWindow *w = window()->windowHandle())
-        w->startSystemMove();
+    QWidget *top = window();
+    if (QWindow *w = top->windowHandle(); !w || (systemDrags(e) && w->startSystemMove()))
+        return;
+    m_grab = m_at - top->pos();
+    if (top->isMaximized()) { // löst sich vom Rand, der Finger bleibt an derselben Stelle der Kopfzeile
+        const double x = m_grab.x() / top->width();
+        top->showNormal();
+        m_grab.setX(x * top->width());
+    }
+    m_drag = true;
+    dragTo(e->globalPosition());
+}
+
+void HeaderBar::dragTo(const QPointF &global)
+{
+    QPoint p = (global - m_grab).toPoint();
+    // Die Kopfzeile muss greifbar bleiben
+    const QScreen *s = QGuiApplication::screenAt(global.toPoint());
+    const QRect a = (s ? s : window()->screen())->availableGeometry();
+    p.setY(std::clamp(p.y(), a.top(), std::max(a.top(), a.bottom() - height())));
+    window()->move(p);
 }
 
 void HeaderBar::mouseDoubleClickEvent(QMouseEvent *e)
 {
-    m_down = false;
+    m_down = m_drag = false;
     if (e->button() == Qt::LeftButton && frame::own())
         emit doubleTapped();
 }
@@ -60,11 +95,28 @@ public:
         setGeometry(m_e & Qt::RightEdge ? s.width() - w : 0, m_e & Qt::BottomEdge ? s.height() - h : 0, w, h);
     }
 protected:
-    void mousePressEvent(QMouseEvent *) override
+    void mousePressEvent(QMouseEvent *e) override
     {
-        if (QWindow *w = window()->windowHandle())
-            w->startSystemResize(m_e);
+        m_drag = false;
+        if (QWindow *w = window()->windowHandle(); !w || (systemDrags(e) && w->startSystemResize(m_e)))
+            return;
+        m_drag = true;
+        m_at = e->globalPosition();
+        m_from = window()->geometry();
     }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (!m_drag)
+            return;
+        const QPoint d = (e->globalPosition() - m_at).toPoint();
+        const QSize min = window()->minimumSizeHint().expandedTo(window()->minimumSize());
+        QRect g = m_from;
+        if (m_e & Qt::LeftEdge) g.setLeft(std::min(g.left() + d.x(), g.right() + 1 - min.width()));
+        if (m_e & Qt::RightEdge) g.setWidth(std::max(g.width() + d.x(), min.width()));
+        if (m_e & Qt::BottomEdge) g.setHeight(std::max(g.height() + d.y(), min.height()));
+        window()->setGeometry(g);
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { m_drag = false; }
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
@@ -84,6 +136,9 @@ protected:
     }
 private:
     Qt::Edges m_e;
+    QPointF m_at;
+    QRect m_from;
+    bool m_drag = false;
 };
 } // namespace
 
