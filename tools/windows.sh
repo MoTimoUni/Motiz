@@ -1,7 +1,8 @@
 #!/bin/bash
 # Baut, testet und verpackt Notizblatt unter Windows. Läuft in der UCRT64-Umgebung von MSYS2 (https://www.msys2.org),
-# auf GitHub über .github/workflows/windows.yml.
+# bei Bedarf auch auf GitHub über .github/workflows/windows.yml.
 # Aufruf: tools/windows.sh [bauen] [testen] [packen]     (ohne Angabe alles)
+# NB_ECHT=1 testet zusätzlich mit echten Eingaben: Das bewegt für eine Minute Finger und Stift auf dem Bildschirm.
 set -eo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 export NB_WORK="${NB_WORK:-$SRC/build-windows}"
@@ -19,6 +20,7 @@ testen() {
   bash "$SRC/tools/test.sh" || code=1
   echo "== 200 %"
   NB_RUN=x2 QT_SCALE_FACTOR=2 bash "$SRC/tools/test.sh" "test_ui(_more|_pen|_touch)?:" || code=1
+  [ -n "$CI$NB_ECHT" ] || return $code
   # Finger und Stift, die Windows selbst erzeugt, auf dem echten Bildschirm
   echo "== echte Eingaben"
   NB_RUN=echt V=1 NB_JOBS=1 NB_TIMEOUT=60 NB_STILL=1 QT_QPA_PLATFORM=windows bash "$SRC/tools/test.sh" "test_windows:" || code=1

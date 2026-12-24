@@ -1,8 +1,7 @@
-# Baut, testet und verpackt Notizblatt für Windows. Das Installationsprogramm hängt danach am Lauf unter „Artifacts“.
+# Baut, testet und verpackt Notizblatt für Windows. Läuft nur noch von Hand (Actions → Windows → Run workflow), gebaut
+# wird normalerweise auf dem eigenen PC mit tools/windows.sh. Das Ergebnis hängt am Lauf unter „Artifacts“.
 name: Windows
 on:
-  push:
-    branches: [windows]
   workflow_dispatch:
 permissions:
   contents: read

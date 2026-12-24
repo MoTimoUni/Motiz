@@ -584,7 +584,8 @@ private slots:
         tap(u.last()->rect.center());
         QVERIFY(u.c()->hasSelection());
         const QRectF same = u.last()->rect;
-        drag({60, 420}, {60, 360});
+        drag({60, 360}, {60, 420}); // nach unten, sonst rollt die Form unter die Leiste
+        QTest::qWait(900);
         QCOMPARE(u.last()->rect, same);
         QVERIFY(u.c()->hasSelection());
         // Langes Drücken wählt ebenfalls aus und lässt das Werkzeug stehen

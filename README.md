@@ -14,13 +14,15 @@ Das Paket passt zu Ubuntu und Kubuntu **26.04**. Für andere Versionen neu bauen
 
 ## Installieren (Windows 10 und 11, 64 Bit)
 
-`Notizblatt-0.3.0-Setup.exe` starten. Administratorrechte braucht es nicht, rclone und die Schriften sind dabei.
+Das neueste `Notizblatt-…-Setup.exe` von apps.piepwatch.de starten. Administratorrechte braucht es nicht, rclone und die Schriften sind dabei.
 Weil das Programm nicht signiert ist, warnt Windows beim ersten Mal: „Weitere Informationen“ → „Trotzdem ausführen“.
 In „Öffnen mit“ steht Notizblatt danach für PDFs bereit, dein Standardprogramm bleibt, wie es ist.
 Beim Entfernen über die Windows-Einstellungen bleiben deine Notizen im Ordner `Notizblatt` liegen.
 
-Gebaut wird die Datei auf GitHub: Jeder Stand im Zweig `windows` wird dort übersetzt, getestet und verpackt (Actions → Windows →
-Artifacts). Von Hand geht es in der UCRT64-Umgebung von [MSYS2](https://www.msys2.org) mit `tools/windows.sh`.
+Gebaut wird die Datei auf dem eigenen PC mit [MSYS2](https://www.msys2.org): im Startmenü „MSYS2 UCRT64“ öffnen, in diesen Ordner wechseln,
+`bash tools/windows.sh` (baut, testet und legt das Setup nach `paket/`). Die nötigen Pakete stehen in `.github/workflows/windows.yml`;
+dort lässt sich der Bau bei Bedarf auch von Hand auf einem frischen Windows starten (GitHub → Actions → Windows → Run workflow).
+`packaging/windows/probe.ps1` prüft ein fertiges Setup: installieren, benutzen, im Betrieb aktualisieren, entfernen.
 
 ## Surface Pro 8 einrichten
 

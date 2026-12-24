@@ -30,8 +30,8 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $b = New-Object System.Drawing.Bitmap $s.Width, $s.Height
 $g = [System.Drawing.Graphics]::FromImage($b)
-$g.CopyFromScreen($s.Location, [System.Drawing.Point]::Empty, $s.Size)
-$b.Save($Bild)
+try { $g.CopyFromScreen($s.Location, [System.Drawing.Point]::Empty, $s.Size); $b.Save($Bild) }
+catch { Write-Host 'kein Bild, ist der Bildschirm gesperrt?' }
 # Zweiter Start: gibt an das offene Fenster ab und endet
 $z = Start-Process "$app\notizblatt.exe" -PassThru
 Pruefe ($z.WaitForExit(8000)) 'zweiter Start landet im offenen Fenster'
