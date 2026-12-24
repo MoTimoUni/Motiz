@@ -38,6 +38,8 @@ jobs:
             mingw-w64-ucrt-x86_64-libmupdf
             mingw-w64-ucrt-x86_64-rclone
             mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-qpdf
+            mingw-w64-ucrt-x86_64-poppler
       - uses: actions/cache/restore@v6
         with:
           path: .ccache

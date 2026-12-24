@@ -14,12 +14,17 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen:configfile=${LOGS#"$WORK"/}
 list() {
   for t in "$WORK"/build/test_*; do
     [ -x "$t" ] && [ -f "$t" ] || continue
+    # braucht einen echten Bildschirm und würde sich hier nur überspringen
+    [[ "$t" = */test_windows.exe && "$QT_QPA_PLATFORM" != windows* ]] && continue
     for f in $("$t" -functions 2>/dev/null | tr -d '()\r'); do echo "$(basename "$t" .exe):$f"; done
   done | grep -E "${1:-.}"
 }
 run() {
-  local t="${1%%:*}" f="${1##*:}" log="$LOGS/$1.log"
-  if timeout ${NB_TIMEOUT:-200} "$WORK_BIN/$t" "$f" >"$log" 2>&1; then echo "ok   $1"; else echo "FAIL $1 ($?)"; fi
+  local t="${1%%:*}" f="${1##*:}" log="$LOGS/${1/:/.}.log" code=0 out=()
+  # Unter Windows kommt das Protokoll nicht in der umgeleiteten Ausgabe an
+  [ -n "$MSYSTEM" ] && out=(-o "${LOGS##*/}/${1/:/.}.txt,txt")
+  if timeout ${NB_TIMEOUT:-200} "$WORK_BIN/$t" "${out[@]}" "$f" >"$log" 2>&1; then echo "ok   $1"; else code=$?; echo "FAIL $1 ($code)"; fi
+  [ -n "$MSYSTEM" ] && tr -d '\r' <"${log%.log}.txt" >>"$log"
 }
 export -f run; export WORK_BIN="$WORK/build"
 # je Prozess rund 250 MB, höchstens 6
@@ -27,9 +32,9 @@ JOBS=$(awk '/MemAvailable/{n=int($2/1024/250)-2; print (n>6 ? 6 : (n<1 ? 1 : n))
 list "$1" | xargs -P "${NB_JOBS:-$JOBS}" -I{} bash -c 'run {}' 2>/dev/null | sort >"$LOGS/summary"
 grep -c '^ok' "$LOGS/summary" | sed 's/$/ bestanden/'
 [ -s "$LOGS/summary" ] || { echo "Es lief kein einziger Test."; exit 1; }
-[ -n "$V" ] && cat "$LOGS"/*.log | grep -E 'QINFO|QWARN' | head -60
+[ -n "$V" ] && cat "$LOGS"/*.log | grep -E 'QINFO|QWARN|^SKIP' | head -60
 if grep -q FAIL "$LOGS/summary"; then
   grep FAIL "$LOGS/summary"
-  for l in $(grep FAIL "$LOGS/summary" | awk '{print $2}'); do echo "--- $l"; grep -vE '^PASS|^Config|^\*\*\*|^Totals' "$LOGS/$l.log" | tail -${N:-14}; done
+  for l in $(grep FAIL "$LOGS/summary" | awk '{print $2}'); do echo "--- $l"; grep -vE '^PASS|^Config|^\*\*\*|^Totals' "$LOGS/${l/:/.}.log" | tail -${N:-14}; done
   exit 1
 fi

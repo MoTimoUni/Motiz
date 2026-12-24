@@ -21,7 +21,7 @@ testen() {
   NB_RUN=x2 QT_SCALE_FACTOR=2 bash "$SRC/tools/test.sh" "test_ui(_more|_pen|_touch)?:" || code=1
   # Finger und Stift, die Windows selbst erzeugt, auf dem echten Bildschirm
   echo "== echte Eingaben"
-  QT_QPA_PLATFORM=windows NB_STILL=1 timeout 120 "$B/test_windows.exe" || code=1
+  NB_RUN=echt V=1 NB_JOBS=1 NB_TIMEOUT=60 NB_STILL=1 QT_QPA_PLATFORM=windows bash "$SRC/tools/test.sh" "test_windows:" || code=1
   return $code
 }
 packen() {
