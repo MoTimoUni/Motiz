@@ -303,6 +303,94 @@ private slots:
         QTest::mouseDClick(u.c(), Qt::LeftButton, {}, u.at(in).toPoint());
         QVERIFY(u.editor());
     }
+    // Mit der Maus ist der Zeiger bei Stift und Radierer zu sehen, der echte Stift braucht keinen
+    void mousePointerIsVisible()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        waitPenIdle();
+        const auto over = [&](QPointF p) {
+            const QPointF at = u.at(p);
+            QMouseEvent e(QEvent::MouseMove, at, u.c()->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(u.c(), &e);
+        };
+        const auto shape = [&] { return u.c()->cursor().shape(); };
+        const auto image = [&] { return u.c()->cursor().pixmap().toImage(); };
+        // Groß genug, deckend, und die Spitze sitzt auf dem Treffpunkt
+        const auto check = [&](const QColor &want) {
+            const QImage i = image();
+            const double k = i.devicePixelRatio();
+            QCOMPARE(k, u.c()->devicePixelRatioF());
+            int solid = 0, tinted = 0;
+            for (int y = 0; y < i.height(); ++y)
+                for (int x = 0; x < i.width(); ++x) {
+                    solid += i.pixelColor(x, y).alpha() > 200;
+                    tinted += i.pixelColor(x, y) == want;
+                }
+            QVERIFY2(solid > 250 * k * k, qPrintable(QString::number(solid)));
+            QVERIFY2(tinted > 60 * k * k, qPrintable(QString::number(tinted)));
+            const QPoint hot = (QPointF(u.c()->cursor().hotSpot()) * k).toPoint();
+            QVERIFY(i.pixelColor(hot).alpha() > 200);
+            // Links unter der Spitze ist nur noch der Rand
+            const QPoint off = hot + QPoint(-qRound(4 * k), qRound(4 * k));
+            QVERIFY(!i.rect().contains(off) || i.pixelColor(off).alpha() < 40);
+        };
+        u.t()->selectPen(0);
+        PenPreset pen = u.t()->pen();
+        pen.color = QColor(200, 30, 30);
+        u.t()->updatePen(0, pen);
+        over({200, 200});
+        QCOMPARE(shape(), Qt::BitmapCursor);
+        check(pen.color);
+        const auto key = u.c()->cursor().pixmap().cacheKey();
+        over({210, 205});
+        QCOMPARE(u.c()->cursor().pixmap().cacheKey(), key); // nicht bei jeder Bewegung neu
+        // Andere Farbe und Radierer gelten sofort, auch wenn die Maus still steht
+        pen.color = QColor(20, 90, 200);
+        u.t()->updatePen(0, pen);
+        check(pen.color);
+        const QImage pencil = image();
+        u.t()->setTool(Tool::Eraser);
+        QCOMPARE(shape(), Qt::BitmapCursor);
+        QVERIFY(image() != pencil);
+        check(QColor(0xF4, 0x8F, 0xB1));
+        u.t()->setTool(Tool::Hand);
+        QCOMPARE(shape(), Qt::OpenHandCursor);
+        u.t()->setTool(Tool::Pen);
+        // Beim Schreiben mit der Maus bleibt er
+        u.drag({200, 200}, {300, 220});
+        QCOMPARE(u.items(), 1);
+        QCOMPARE(shape(), Qt::BitmapCursor);
+        // Echter Stift: nur der Punkt auf dem Blatt, danach zeigt sich die Maus wieder
+        u.penEvent(QEvent::TabletMove, u.at({250, 300}), 0);
+        QCOMPARE(shape(), Qt::BlankCursor);
+        QTest::qWait(1300);
+        over({260, 300});
+        QCOMPARE(shape(), Qt::BitmapCursor);
+        // Bild zum Ansehen: Zeiger auf hellem und dunklem Grund
+        if (const QString dir = qEnvironmentVariable("NB_KEEP"); !dir.isEmpty()) {
+            const double k = u.c()->devicePixelRatioF();
+            QPixmap sheet(QSize(300, 120) * k);
+            sheet.setDevicePixelRatio(k);
+            sheet.fill(Qt::white);
+            QPainter p(&sheet);
+            p.fillRect(QRect(0, 60, 300, 60), QColor(40, 42, 48));
+            int x = 10;
+            for (const QColor &c : {QColor(Qt::black), QColor(200, 30, 30), QColor(20, 90, 200), QColor(255, 224, 59), QColor(Qt::white), QColor()}) {
+                if (c.isValid()) {
+                    pen.color = c;
+                    u.t()->updatePen(0, pen);
+                } else {
+                    u.t()->setTool(Tool::Eraser);
+                }
+                p.drawPixmap(x, 14, u.c()->cursor().pixmap());
+                p.drawPixmap(x, 74, u.c()->cursor().pixmap());
+                x += 48;
+            }
+            p.end();
+            sheet.save(dir + "/ui-zeiger.png");
+        }
+    }
     // Formwerkzeug: Griffe ändern die Größe, daneben und in einer frischen Form entsteht eine neue
     void shapeToolResizesOrDraws()
     {

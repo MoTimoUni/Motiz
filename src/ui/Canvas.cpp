@@ -66,6 +66,8 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
         m_placed = {};
         if (m_tools->tool() != Tool::Select && m_tools->tool() != Tool::Hand)
             clearSelection();
+        if (m_hoverOn)
+            updateCursor(); // Werkzeug per Taste gewechselt, die Maus steht still
         update();
     });
     m_lastShape = m_tools->shape;
@@ -73,6 +75,10 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
         // Eine andere Form gewählt: Jetzt wird gezeichnet, etwa ein Pfeil vom Rand des letzten Kastens aus
         if (std::exchange(m_lastShape, m_tools->shape) != m_tools->shape && m_tools->tool() == Tool::Shape)
             clearSelection();
+        if (m_hoverOn) { // andere Farbe oder Breite
+            updateCursor();
+            update();
+        }
     });
 }
 
@@ -2439,17 +2445,70 @@ void Canvas::hover(const QPointF &dev, bool pen)
     updateDev(QRectF(m_hover.x() - r, m_hover.y() - r, 2 * r, 2 * r));
     m_hover = dev;
     m_hoverOn = true;
+    m_hoverPen = pen;
     updateDev(QRectF(dev.x() - r, dev.y() - r, 2 * r, 2 * r));
+    updateCursor();
+}
+
+void Canvas::updateCursor()
+{
     if (m_action != Action::None)
         return; // beim Ziehen bleibt der Zeiger, wie er ist
-    const Grab g = grabs(t) && !m_editor ? grabAt(dev, pen ? Src::Pen : Src::Mouse) : Grab{};
-    const Qt::CursorShape c = g.action != Action::None ? grabCursor(g)
-                              : t == Tool::Pen || t == Tool::Eraser ? Qt::BlankCursor
-                              : t == Tool::Hand                  ? Qt::OpenHandCursor
-                              : t == Tool::Text || t == Tool::TextMark ? Qt::IBeamCursor
-                              : t == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor;
-    if (cursor().shape() != c)
+    const Tool t = m_tools->tool();
+    const Grab g = grabs(t) && !m_editor ? grabAt(m_hover, m_hoverPen ? Src::Pen : Src::Mouse) : Grab{};
+    // Der echte Stift zeigt selbst, wo er ist: ihm genügt der Punkt auf dem Blatt
+    const QCursor c = g.action != Action::None ? QCursor(grabCursor(g))
+                      : t == Tool::Pen || t == Tool::Eraser ? (m_hoverPen ? QCursor(Qt::BlankCursor) : toolCursor())
+                      : t == Tool::Hand                  ? QCursor(Qt::OpenHandCursor)
+                      : t == Tool::Text || t == Tool::TextMark ? QCursor(Qt::IBeamCursor)
+                      : t == Tool::Select ? QCursor(Qt::ArrowCursor) : QCursor(Qt::CrossCursor);
+    if (cursor() != c)
         setCursor(c);
+}
+
+// Kräftig, in der Farbe des Stifts und mit dunklem und hellem Rand, damit man ihn auf jedem Papier
+// wiederfindet. Die Spitze liegt genau dort, wo geschrieben oder radiert wird.
+const QCursor &Canvas::toolCursor()
+{
+    const bool eraser = m_tools->tool() == Tool::Eraser;
+    const QColor color = eraser ? QColor(0xF4, 0x8F, 0xB1) : QColor(m_tools->pen().color.rgb());
+    const double k = dpr();
+    if (const std::tuple now{m_tools->tool(), color.rgb(), k}; std::exchange(m_toolCursorFor, now) == now)
+        return m_toolCursor;
+
+    QPixmap pm(QSize(32, 32) * k);
+    pm.setDevicePixelRatio(k);
+    pm.fill(Qt::transparent);
+    const QPoint tip = eraser ? QPoint(8, 24) : QPoint(4, 28);
+    const QColor ink(0x1E, 0x24, 0x30);
+    {
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(tip);
+        p.rotate(-45); // liegend gezeichnet, die Spitze im Nullpunkt
+        QPainterPath body;
+        if (eraser)
+            body.addRoundedRect(QRectF(0, -5.5, 22, 11), 2.5, 2.5);
+        else
+            body.addPolygon(QPolygonF{{0, 0}, {8, -4}, {28, -4}, {28, 4}, {8, 4}, {0, 0}});
+        p.strokePath(body, QPen(Qt::white, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.strokePath(body, QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.fillPath(body, eraser ? QColor(Qt::white) : color);
+        p.setPen(Qt::NoPen);
+        if (eraser) {
+            p.setClipRect(QRectF(0, -6, 10, 12));
+            p.fillPath(body, color);
+        } else {
+            p.setBrush(Qt::white);
+            p.drawPolygon(QPolygonF{{0, 0}, {8, -4}, {8, 4}});
+            p.setBrush(color);
+            p.drawPolygon(QPolygonF{{0, 0}, {3.6, -1.8}, {3.6, 1.8}});
+        }
+    }
+    // X11 nimmt den Treffpunkt in Bildpunkten, Windows und Wayland rechnen ihn selbst um
+    const QPoint hot = QGuiApplication::platformName() == "xcb" ? (QPointF(tip) * k).toPoint() : tip;
+    m_toolCursor = QCursor(pm, hot.x(), hot.y());
+    return m_toolCursor;
 }
 
 void Canvas::leaveEvent(QEvent *)

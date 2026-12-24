@@ -6,10 +6,12 @@
 #include "core/Document.h"
 #include "core/ToolState.h"
 
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <tuple>
 
 class QTextEdit;
 class QTouchEvent;
@@ -167,6 +169,8 @@ private:
     void undoPalm();                                   // Stift kommt: was die Hand kurz davor verschoben hat, zurücknehmen
     void glide(const std::function<void()> &f);        // Ansicht weich dorthin bewegen, wo f sie hinstellt
     void hover(const QPointF &dev, bool pen);
+    void updateCursor();
+    const QCursor &toolCursor();                       // Mauszeiger für Stift und Radierer
     bool followLink(const QPointF &dev);
     QRectF addButton() const;                          // Feld „+ Seite“ in Gerätepixeln
 
@@ -275,7 +279,9 @@ private:
 
     // Zeiger
     QPointF m_hover;
-    bool m_hoverOn = false;
+    bool m_hoverOn = false, m_hoverPen = false;
+    QCursor m_toolCursor;
+    std::tuple<Tool, QRgb, double> m_toolCursorFor{Tool::Count, 0, 0};
 
     // Finger, in der Reihenfolge des Aufsetzens
     struct Finger {
