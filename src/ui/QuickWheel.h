@@ -16,7 +16,8 @@ public:
     QuickWheel(ToolState *tools, QWidget *parent);
 
     struct ActionInfo {
-        QString id, icon, label;
+        QString id, icon;
+        const char *label;                  // deutsch, anzeigen über lang::t
     };
     static const QVector<ActionInfo> &available();
 

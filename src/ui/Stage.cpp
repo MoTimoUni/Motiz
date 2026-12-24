@@ -99,7 +99,7 @@ void JumpPanel::prepare()
 
 ZoomPanel::ZoomPanel(Canvas *c, QWidget *window) : PopupPanel(window), m_c(c)
 {
-    m_s = new ValueSlider(tr("Vergrößerung"), 25, 500, " %", 0, true);
+    m_s = new ValueSlider(tr("Vergrößerung"), 25, 500, tr(" %"), 0, true);
     m_s->setMinimumWidth(340);
     m_box->addWidget(m_s);
     connect(m_s, &ValueSlider::changed, this, [this](double v) { m_c->setZoomPercent(v); });

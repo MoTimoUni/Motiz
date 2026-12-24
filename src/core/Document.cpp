@@ -1,5 +1,6 @@
 #include "Document.h"
 
+#include "Language.h"
 #include "Platform.h"
 #include "pdf/PdfWriter.h"
 
@@ -21,7 +22,7 @@ namespace paths {
 
 QString library()
 {
-    const QString d = QSettings().value("library", sys::home() + "/Notizblatt").toString();
+    const QString d = QSettings().value("library", sys::home() + "/Motiz").toString();
     QDir().mkpath(d);
     return d;
 }
@@ -427,7 +428,7 @@ void Document::finishSave(quint64 rev, const QByteArray &bytes, const QString &e
             paths::writeAtomically(paths::recovery() + "/" + QFileInfo(m_path).fileName(), bytes, nullptr);
         saveSoon(); // später erneut versuchen
         if (!std::exchange(m_warned, true))
-            emit notice(tr("%1 lässt sich gerade nicht speichern (%2). Ist die PDF noch in einem anderen Programm offen? Notizblatt versucht es weiter.").arg(title(), err));
+            emit notice(tr("%1 lässt sich gerade nicht speichern (%2). Ist die PDF noch in einem anderen Programm offen? Motiz versucht es weiter.").arg(title(), err));
     }
     emit saveStateChanged();
 }
@@ -438,7 +439,7 @@ bool Document::store(const QByteArray &bytes, QString *error)
     // 1. Original sichern, bevor wir es zum ersten Mal überschreiben
     if (!m_backupDone && fi.exists()) {
         if (m_state.primary && m_state.primary->isSigned()) {
-            m_path = paths::freeName(fi.path() + "/" + fi.completeBaseName() + " (Notizen).pdf");
+            m_path = paths::freeName(fi.path() + "/" + fi.completeBaseName() + lang::t(" (Notizen)") + ".pdf");
             m_stamp = {};
             emit pathChanged();
             emit notice(tr("Die PDF ist digital signiert. Deine Notizen liegen deshalb in einer Kopie: %1").arg(QFileInfo(m_path).fileName()));
@@ -446,7 +447,7 @@ bool Document::store(const QByteArray &bytes, QString *error)
             // Von der Platte lesen: m_state.primary kann nach einem Flatten schon verändert sein
             QFile orig(m_path);
             const QByteArray data = orig.open(QIODevice::ReadOnly) ? orig.readAll() : QByteArray();
-            const QString dir = fi.path() + "/Originale";
+            const QString dir = fi.path() + "/" + lang::t("Originale");
             if (data.isEmpty() || !QDir().mkpath(dir) || !paths::writeAtomically(paths::freeName(dir + "/" + fi.fileName()), data, error)) {
                 // Ordner nicht beschreibbar: im eigenen Notizordner weiterarbeiten
                 m_path = paths::freeName(paths::library() + "/" + fi.fileName());
@@ -461,8 +462,8 @@ bool Document::store(const QByteArray &bytes, QString *error)
     const Stamp now = stampOf(m_path);
     if (now.size >= 0 && !(now == m_stamp)) {
         const QFileInfo f(m_path);
-        m_path = paths::freeName(QStringLiteral("%1/%2 (Konflikt %3).pdf")
-                                     .arg(f.path(), f.completeBaseName(), QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")));
+        m_path = paths::freeName(f.path() + "/" + f.completeBaseName() + lang::t(" (Konflikt %1)").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")) +
+                                 ".pdf");
         emit pathChanged();
         emit notice(tr("Die Datei wurde woanders geändert. Deine Fassung liegt jetzt in: %1").arg(QFileInfo(m_path).fileName()));
     }

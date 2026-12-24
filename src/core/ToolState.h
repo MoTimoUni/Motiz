@@ -76,6 +76,7 @@ public:
     bool fingerDraws = false;
     bool twoFingerPan = false;       // ein einzelner Finger (oder Handballen) bewegt das Papier nicht
     bool holdToShape = true;
+    bool snap = true;                // Kästen rasten beim Schieben an Kanten und Mitten ein
     Tool barrelTool = Tool::Eraser;  // Werkzeug, solange die Stifttaste gedrückt ist
     NewPageSettings newPage;
 

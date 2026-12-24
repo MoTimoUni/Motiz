@@ -165,7 +165,7 @@ QByteArray extractClip(fz_context *ctx, pdf_obj *form)
     return bytes;
 }
 
-// Von Notizblatt geschriebene Annotation. Änderungen anderer Programme (verschoben,
+// Von Motiz geschriebene Annotation. Änderungen anderer Programme (verschoben,
 // skaliert, umgefärbt, Seite gedreht) werden übernommen.
 bool readOwn(fz_context *ctx, pdf_document *doc, pdf_obj *annot, const QTransform &ctm, ItemList &out)
 {

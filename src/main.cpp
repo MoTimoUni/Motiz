@@ -1,14 +1,14 @@
+#include "core/Language.h"
+#include "core/TakeOver.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
-#include <QLibraryInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSettings>
-#include <QTranslator>
 #ifdef Q_OS_WIN
 #include <QSessionManager>
 #include <qt_windows.h>
@@ -29,7 +29,7 @@ static void onSignal(int)
 }
 #endif
 
-// Läuft Notizblatt schon, werden die Dateien dort als Tab geöffnet.
+// Läuft Motiz schon, werden die Dateien dort als Tab geöffnet.
 static bool handOver(const QString &name, const QStringList &files)
 {
     QLocalSocket s;
@@ -47,22 +47,19 @@ static bool handOver(const QString &name, const QStringList &files)
 
 int main(int argc, char **argv)
 {
-    QCoreApplication::setOrganizationName("Notizblatt");
-    QCoreApplication::setApplicationName("Notizblatt");
+    QCoreApplication::setOrganizationName("Motiz");
+    QCoreApplication::setApplicationName("Motiz");
     QCoreApplication::setApplicationVersion(NB_VERSION);
-    QGuiApplication::setDesktopFileName("notizblatt");
+    QGuiApplication::setDesktopFileName("motiz");
     QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
     app.setStyle("Fusion");
-    app.setWindowIcon(QIcon::fromTheme("notizblatt"));
-    QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany)); // Kommazahlen passend zur deutschen Oberfläche
-    QTranslator qt;
-    const QString words = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
-    if (qt.load(QLocale(QLocale::German), "qtbase", "_", words) || qt.load(QLocale(QLocale::German), "qt", "_", words))
-        app.installTranslator(&qt);
+    app.setWindowIcon(QIcon::fromTheme("motiz"));
+    takeOver();
+    lang::start();
 
     QCommandLineParser cl;
-    cl.setApplicationDescription("PDF-Notizen mit dem Stift");
+    cl.setApplicationDescription(lang::t("PDF-Notizen mit dem Stift"));
     cl.addHelpOption();
     cl.addVersionOption();
     cl.addPositionalArgument("dateien", "PDF-Dateien", "[dateien...]");
@@ -71,6 +68,7 @@ int main(int argc, char **argv)
     for (const QString &f : cl.positionalArguments())
         files << QFileInfo(f).absoluteFilePath();
 
+    // Der Name von früher: Läuft während des Umstiegs noch das alte Notizblatt, öffnet sich kein zweites Fenster daneben
     const QString name = "notizblatt-" + qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME", "user"));
     if (handOver(name, files))
         return 0;

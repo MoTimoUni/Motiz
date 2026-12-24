@@ -2,6 +2,7 @@
 
 #include "Fz.h"
 #include "PdfPrepare.h"
+#include "core/Language.h"
 
 #include <QMutexLocker>
 #include <cmath>
@@ -120,7 +121,7 @@ std::shared_ptr<PdfSource> PdfSource::open(const QByteArray &data, const QString
     }
     if (!ok || s->m_pages.isEmpty()) {
         if (error && error->isEmpty())
-            *error = QStringLiteral("Die Datei enthält keine Seiten.");
+            *error = lang::t("Die Datei enthält keine Seiten.");
         return nullptr;
     }
     st = Ok;
@@ -410,4 +411,42 @@ ItemPtr withClipPreview(const ItemPtr &item)
     const double zoom = it.rect.width() / std::max(it.clipRect.width(), 0.1);
     it.image = renderClip(it, 3.0 * zoom, 2400);
     return finalize(std::move(it));
+}
+
+bool canCrop(const Item &it)
+{
+    return !it.rect.isEmpty() && (it.type == ItemType::Image ? !it.image.isNull() : it.type == ItemType::PdfClip && it.clipSrc && !it.clipRect.isEmpty());
+}
+
+static QRectF clipPageRect(const Item &it) { return {QPointF(0, 0), it.clipSrc->info(it.clipPage).size}; }
+
+QRectF uncropped(const Item &it)
+{
+    QRectF c = it.crop;
+    if (it.type == ItemType::PdfClip) {
+        const QSizeF s = clipPageRect(it).size();
+        c = QRectF(it.clipRect.x() / s.width(), it.clipRect.y() / s.height(), it.clipRect.width() / s.width(), it.clipRect.height() / s.height());
+    }
+    const double w = it.rect.width() / c.width(), h = it.rect.height() / c.height();
+    return {it.rect.x() - c.x() * w, it.rect.y() - c.y() * h, w, h};
+}
+
+ItemPtr withCrop(const Item &src, const QRectF &rect)
+{
+    const QRectF all = uncropped(src), r = rect & all;
+    if (r.isEmpty())
+        return std::make_shared<const Item>(src);
+    Item it = src;
+    // Kleine Rechenreste am Rand glätten, damit „ganz“ auch wieder ganz heißt
+    const auto part = [](double v) { return v < 1e-6 ? 0.0 : v > 1 - 1e-6 ? 1.0 : v; };
+    const double x0 = part((r.left() - all.left()) / all.width()), x1 = part((r.right() - all.left()) / all.width());
+    const double y0 = part((r.top() - all.top()) / all.height()), y1 = part((r.bottom() - all.top()) / all.height());
+    const QRectF c(x0, y0, x1 - x0, y1 - y0);
+    if (it.type == ItemType::PdfClip) {
+        const QSizeF s = clipPageRect(it).size();
+        it.clipRect = QRectF(c.x() * s.width(), c.y() * s.height(), c.width() * s.width(), c.height() * s.height());
+    } else {
+        it.crop = c;
+    }
+    return withRect(it, r);
 }

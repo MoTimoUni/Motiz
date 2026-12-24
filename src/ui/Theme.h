@@ -25,7 +25,7 @@ bool dark();
 void setDark(bool on);
 const Colors &colors();
 struct Accent {
-    QString name;
+    const char *name; // deutsch, anzeigen über lang::t
     QColor light, dark;
 };
 const QVector<Accent> &accents();

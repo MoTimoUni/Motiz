@@ -12,7 +12,7 @@ struct WriteOptions;
 
 // Ordner und Dateinamen
 namespace paths {
-QString library();                          // eigener Notizordner (Standard ~/Notizblatt)
+QString library();                          // eigener Notizordner (Standard ~/Motiz)
 void setLibrary(const QString &dir);
 QString recovery();                         // Sicherungen, wenn das Speichern scheitert
 QString freeName(const QString &wanted);    // hängt " 2", " 3" ... an, falls belegt

@@ -1,4 +1,4 @@
-# Baut, testet und verpackt Notizblatt für Windows. Läuft nur noch von Hand (Actions → Windows → Run workflow), gebaut
+# Baut, testet und verpackt Motiz für Windows. Läuft nur noch von Hand (Actions → Windows → Run workflow), gebaut
 # wird normalerweise auf dem eigenen PC mit tools/windows.sh. Das Ergebnis hängt am Lauf unter „Artifacts“.
 name: Windows
 on:
@@ -64,7 +64,7 @@ jobs:
         continue-on-error: true
       - uses: actions/upload-artifact@v7
         with:
-          name: Notizblatt-Windows
+          name: Motiz-Windows
           path: paket/*-Setup.exe
       - uses: actions/upload-artifact@v7
         if: always()

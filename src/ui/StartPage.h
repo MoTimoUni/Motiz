@@ -38,7 +38,7 @@ private:
     QWidget *m_rail, *m_papers;
     QLabel *m_brand, *m_title, *m_empty;
     QVector<TextButton *> m_nav;
-    TextButton *m_settings;
+    TextButton *m_settings, *m_coffee;
     IconButton *m_up, *m_newFolder;
     QLineEdit *m_filter;
     FileGrid *m_grid;

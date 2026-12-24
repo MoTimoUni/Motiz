@@ -1,11 +1,20 @@
-Notizblatt
+Motiz
 
-Das Programm ist gegen MuPDF gelinkt (Artifex Software, GNU Affero General Public License,
-Version 3 oder neuer). Wer Notizblatt weitergibt, muss deshalb den Quelltext mitgeben.
-Der Text der AGPL steht unter https://www.gnu.org/licenses/agpl-3.0.html
+Copyright (C) 2026 MoTimo
 
-Weitere Bestandteile, die als eigene Pakete installiert werden: Qt 6 (LGPL-3),
-Schrift Inter (SIL Open Font License 1.1), Schrift Noto (SIL Open Font License 1.1).
+Motiz is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It comes WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Motiz ist freie Software: Du darfst es nach den Regeln der AGPL (Version 3 oder neuer)
+weitergeben und verändern. Es kommt ohne jede Gewährleistung.
+
+Quelltext / source code: https://github.com/MoTimoUni/Motiz
+Lizenztext / license:    https://www.gnu.org/licenses/agpl-3.0.html
+
+Weitere Bestandteile / other components: MuPDF (Artifex Software, AGPL-3 oder neuer), Qt 6 (LGPL-3),
+Schrift Inter und Schrift Noto (SIL Open Font License 1.1).
 
 ----------------------------------------------------------------------------
 Symbole der Oberfläche: Lucide (https://lucide.dev)

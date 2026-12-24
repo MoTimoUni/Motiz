@@ -6,9 +6,11 @@
 #include "Keyboard.h"
 #include "Theme.h"
 #include "Updater.h"
+#include "core/Language.h"
 #include "core/Document.h"
 #include "core/Platform.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -19,6 +21,7 @@
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QUrl>
 
 namespace {
 // Zeile mit Symbol, Überschrift und Erklärung
@@ -104,7 +107,7 @@ void Settings::writing(QVBoxLayout *v, ToolState *t)
     auto *b = new Segments({tr("Radieren"), tr("Auswählen"), tr("Schieben"), tr("Markieren")}, std::max<int>(0, int(std::find(barrel, barrel + 4, t->barrelTool) - barrel) % 4));
     connect(b, &Segments::changed, this, [t](int i) { t->barrelTool = barrel[i]; t->changed(); });
     v->addWidget(b);
-    auto *smooth = new ValueSlider(tr("Glättung der Handschrift"), 0, 85, " %", 0, false);
+    auto *smooth = new ValueSlider(tr("Glättung der Handschrift"), 0, 85, tr(" %"), 0, false);
     smooth->setValue(t->smoothing * 100);
     connect(smooth, &ValueSlider::changed, this, [t](double x) { t->smoothing = x / 100; t->changed(); });
     v->addWidget(smooth);
@@ -114,6 +117,7 @@ void Settings::writing(QVBoxLayout *v, ToolState *t)
     connect(press, &ValueSlider::changed, this, [t](double x) { t->pressureGamma = x; t->changed(); });
     v->addWidget(press);
     sw(tr("Formen begradigen"), tr("Am Ende eines Strichs kurz stillhalten macht daraus eine saubere Form."), t->holdToShape, [t](bool on) { t->holdToShape = on; t->changed(); });
+    sw(tr("Hilfslinien"), tr("Formen, Texte und Bilder rasten beim Schieben an der Seite und an anderen Kästen ein."), t->snap, [t](bool on) { t->snap = on; t->changed(); });
     v->addWidget(heading(tr("Papier verschieben mit")));
     auto *pan = new Segments({tr("Einem Finger"), tr("Zwei Fingern")}, t->twoFingerPan);
     pan->setObjectName("pan-fingers");
@@ -138,7 +142,7 @@ void Settings::look(QVBoxLayout *v)
     row->setSpacing(4);
     auto *g = new TileGroup(this);
     for (int i = 0; i < theme::accents().size(); ++i) {
-        auto *b = new Tile(theme::accents()[i].name, {84, 78}, [i](QPainter &p, const QRectF &r, bool) {
+        auto *b = new Tile(lang::t(theme::accents()[i].name), {84, 78}, [i](QPainter &p, const QRectF &r, bool) {
             p.setPen(Qt::NoPen);
             p.setBrush(theme::dark() ? theme::accents()[i].dark : theme::accents()[i].light);
             p.drawEllipse(r.center(), 16, 16);
@@ -167,9 +171,21 @@ void Settings::look(QVBoxLayout *v)
         QSettings().setValue("wheel/visible", on);
         emit wheelVisible(on);
     });
-    sw(tr("Große Fensterknöpfe"), tr("Fenster ablegen, verkleinern und schließen direkt in der Kopfzeile. Aus: Rahmen von KDE."), frame::own(), [this](bool on) {
+    sw(tr("Große Fensterknöpfe"), tr("Fenster ablegen, verkleinern und schließen direkt in der Kopfzeile. Aus: Rahmen des Systems."), frame::own(), [this](bool on) {
         frame::setOwn(on);
         emit frameChanged();
+    });
+    v->addWidget(heading(tr("Sprache")));
+    static const QStringList languages = {"", "de", "en"};
+    auto *words = new Segments({tr("Automatisch"), "Deutsch", "English"}, std::max<int>(0, int(languages.indexOf(lang::chosen()))));
+    words->setObjectName("language");
+    v->addWidget(words);
+    auto *later = dimLabel(tr("Gilt nach dem nächsten Start."));
+    later->hide();
+    v->addWidget(later);
+    connect(words, &Segments::changed, this, [later](int i) {
+        lang::choose(languages[i]);
+        later->show();
     });
     sw(tr("Bewegungen"), tr("Menüs und Karten gleiten herein."), QSettings().value("animations", true).toBool(), [](bool on) { QSettings().setValue("animations", on); });
 }
@@ -222,7 +238,7 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     rl->addLayout(rr);
     auto *info = dimLabel(QStandardPaths::findExecutable(sync->program).isEmpty()
                               ? sys::rcloneMissing()
-                              : tr("Beim Anmelden öffnet sich dein Browser. Notizblatt sieht dein Passwort nicht."));
+                              : tr("Beim Anmelden öffnet sich dein Browser. Motiz sieht dein Passwort nicht."));
     rl->addWidget(dimLabel(tr("Ordner in deiner pCloud. Leer heißt: %1").arg(SyncConfig::defaultPath())));
     rl->addWidget(info);
     v->addWidget(rw);
@@ -302,6 +318,8 @@ void Settings::help(QVBoxLayout *v, Updater *updates)
         {"wheel", tr("Schnellkreis"), tr("Ziehen verschiebt ihn, antippen klappt ihn auf, eine Aktion darin gedrückt halten tauscht sie aus.")},
         {"shapes", tr("Saubere Formen"), tr("Kreis, Linie oder Rechteck zeichnen und am Ende kurz stillhalten. Lostippen auf der Tastatur schreibt direkt hinein.")},
         {"hand", tr("Objekte antippen"), tr("Beim Schieben und mit dem Formwerkzeug wählt ein Tipp aus: dann verschieben oder an den Griffen vergrößern. Ein Doppelklick ändert den Text.")},
+        {"textbigger", tr("Schrift ändern"), tr("Text oder beschriftete Form antippen, dann „Kleiner“ und „Größer“. Das geht auch beim Tippen. Passt der Text nicht mehr hinein, wächst die Form mit.")},
+        {"image", tr("Bilder und PDFs einfügen"), tr("Aus dem Dateimanager auf das Papier ziehen oder kopieren und mit Strg+V einfügen. Nach dem Antippen blendet „Zuschneiden“ die Ränder aus.")},
         {"grid", tr("Seiten sortieren"), tr("In der Seitenleiste oder Übersicht eine Seite halten und an ihren neuen Platz ziehen.")},
     };
     for (const auto &r : rows)
@@ -351,7 +369,23 @@ void Settings::help(QVBoxLayout *v, Updater *updates)
         connect(sw, &QAbstractButton::toggled, this, [](bool on) { Updater::setAutomatic(on); });
         v->addWidget(sw);
     }
-    auto *about = dimLabel(tr("Notizblatt %1. Symbole: Lucide (ISC-Lizenz). PDF: MuPDF (AGPL).").arg(NB_VERSION));
-    about->setContentsMargins(4, 12, 0, 0);
-    v->addWidget(about);
+    v->addSpacing(8);
+    v->addWidget(heading(tr("Gefällt dir Motiz?")));
+    auto *tip = new QHBoxLayout;
+    auto *words = dimLabel(tr("Dann gib mir gern einen Kaffee aus. Das ist freiwillig und schaltet nichts frei. Bezahlt wird im Browser über Ko-fi."));
+    words->setWordWrap(true);
+    tip->addWidget(words, 1);
+    tip->addWidget(coffeeButton());
+    v->addLayout(tip);
+    v->addSpacing(8);
+    v->addWidget(heading(tr("Freie Software")));
+    auto *free = new QHBoxLayout;
+    auto *about = dimLabel(tr("Motiz %1 steht unter der AGPL: Den Quelltext darf jeder ansehen, ändern und weitergeben. PDF: MuPDF (AGPL). Symbole: Lucide (ISC).").arg(NB_VERSION));
+    about->setWordWrap(true);
+    free->addWidget(about, 1);
+    auto *source = new TextButton(tr("Quelltext"), TextButton::Tonal, "link");
+    source->setObjectName("btn-source");
+    connect(source, &QAbstractButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(NB_SOURCE_URL)); });
+    free->addWidget(source);
+    v->addLayout(free);
 }

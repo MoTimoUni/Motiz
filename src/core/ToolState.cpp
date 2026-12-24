@@ -131,6 +131,7 @@ void ToolState::load()
     fingerDraws = s.value("fingerDraws").toBool();
     twoFingerPan = s.value("twoFingerPan").toBool();
     holdToShape = s.value("holdToShape", holdToShape).toBool();
+    snap = s.value("snap", snap).toBool();
     barrelTool = Tool(std::clamp(s.value("barrelTool", int(barrelTool)).toInt(), 0, int(Tool::Count) - 1));
     newPage.paper = std::clamp<int>(s.value("paper", 0).toInt(), -2, paperSizes().size() - 1);
     newPage.customMm = s.value("customMm", newPage.customMm).toSizeF();
@@ -177,6 +178,7 @@ void ToolState::save()
     s.setValue("fingerDraws", fingerDraws);
     s.setValue("twoFingerPan", twoFingerPan);
     s.setValue("holdToShape", holdToShape);
+    s.setValue("snap", snap);
     s.setValue("barrelTool", int(barrelTool));
     s.setValue("paper", newPage.paper);
     s.setValue("customMm", newPage.customMm);

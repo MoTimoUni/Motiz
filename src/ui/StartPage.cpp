@@ -26,7 +26,7 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     m_rail = new QWidget;
     m_railBox = new QBoxLayout(QBoxLayout::TopToBottom, m_rail);
     m_railBox->setSpacing(4);
-    m_brand = new QLabel("Notizblatt");
+    m_brand = new QLabel("Motiz");
     m_brand->setObjectName("sheetTitle");
     m_railBox->addWidget(m_brand);
     const QPair<const char *, QString> nav[] = {{"clock", tr("Zuletzt")}, {"notebook", tr("Meine Notizen")}, {"cloud", tr("pCloud")}};
@@ -40,6 +40,9 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
         m_nav << b;
     }
     m_railBox->addStretch(1);
+    m_coffee = coffeeButton();
+    m_coffee->setLeft(true);
+    m_railBox->addWidget(m_coffee);
     m_settings = new TextButton(tr("Einstellungen"), TextButton::Plain, "settings");
     m_settings->setLeft(true);
     m_settings->setHeightPx(50);
@@ -165,6 +168,7 @@ void StartPage::arrange()
     m_brand->setVisible(!m_narrow);
     m_brand->setContentsMargins(10, 0, 0, 14);
     m_settings->setText(m_narrow ? QString() : tr("Einstellungen"));
+    m_coffee->setText(m_narrow ? QString() : "Gift me a coffee");
     m_filter->setFixedWidth(m_narrow ? 150 : 210);
 }
 

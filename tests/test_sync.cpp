@@ -46,7 +46,7 @@ private slots:
     {
         d = std::make_unique<QTemporaryDir>();
         L = d->filePath("lokal");
-        R = d->filePath("wolke/Notizblatt");
+        R = d->filePath("wolke/Motiz");
         QDir().mkpath(L);
         QDir().mkpath(d->filePath("wolke"));
         db = d->filePath("db.json");

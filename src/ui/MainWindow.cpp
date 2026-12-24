@@ -4,9 +4,11 @@
 #include "Theme.h"
 #include "Updater.h"
 #include "core/Platform.h"
+#include "pdf/Handout.h"
 #include "pdf/PdfWriter.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCloseEvent>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -23,10 +25,11 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolState(this)), m_sync(new SyncService(this)), m_updater(new Updater(this))
 {
-    setWindowTitle("Notizblatt");
+    setWindowTitle("Motiz");
     setAcceptDrops(true);
     resize(1280, 860);
     setMinimumSize(560, 460);
@@ -112,6 +115,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     });
     connect(m_canvas, &Canvas::textCopied, this, [this](const QString &t) { toast(tr("Kopiert: %1").arg(t.simplified().left(60))); });
     connect(m_canvas, &Canvas::contextMenuRequested, this, &MainWindow::contextMenu);
+    connect(m_canvas, &Canvas::filesPasted, this, [this](const QStringList &f) { takeFiles(f, {}, true); });
     connect(m_wheel, &QuickWheel::triggered, this, &MainWindow::trigger);
     connect(m_wheel, &QuickWheel::editPen, this, [this](int i, const QPoint &g) {
         m_tools->selectPen(i);
@@ -188,7 +192,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     if (const QString last = QSettings().value("version").toString(); last != NB_VERSION) {
         QSettings().setValue("version", NB_VERSION);
         if (!last.isEmpty())
-            QTimer::singleShot(1500, this, [this] { toast(tr("Notizblatt ist jetzt auf Version %1.").arg(NB_VERSION), 5000); });
+            QTimer::singleShot(1500, this, [this, renamed = QVersionNumber::fromString(last) < QVersionNumber(0, 5)] {
+                toast(renamed ? tr("Notizblatt heißt jetzt Motiz. Deine Notizen liegen, wo sie waren.")
+                              : tr("Motiz ist jetzt auf Version %1.").arg(NB_VERSION), renamed ? 9000 : 5000);
+            });
     }
     m_updater->start();
     qApp->installEventFilter(this); // nach dem Wischfilter, damit der Handballenschutz zuerst drankommt
@@ -247,7 +254,7 @@ void MainWindow::buildHeader(QHBoxLayout *l)
     m_winMin = add("winmin", tr("Fenster ablegen"), [this] { showMinimized(); });
     m_winMax = add("winrestore", tr("Fenster verkleinern"), [this] { toggleMaximized(); });
     m_winMax->setObjectName("btn-winmax");
-    m_winClose = add("close", tr("Notizblatt schließen"), [this] { close(); });
+    m_winClose = add("close", tr("Motiz schließen"), [this] { close(); });
     m_winClose->setObjectName("btn-winclose");
 }
 
@@ -388,6 +395,8 @@ void MainWindow::buildShortcuts()
             PopupPanel::closeCurrent();
         else if (m_overview->isVisible())
             m_overview->hide();
+        else if (m_canvas->isCropping())
+            m_canvas->endCrop();
         else if (m_canvas->hasSelection())
             m_canvas->clearSelection();
         else if (m_focus && !m_canvas->isEditing())
@@ -541,7 +550,7 @@ void MainWindow::refreshPageInfo()
 {
     Document *d = current();
     const int n = d ? d->pageCount() : 0, p = m_canvas->currentPage();
-    const QString page = n ? tr("%1 / %2").arg(p + 1).arg(n) : QString(), zoom = QStringLiteral("%1 %").arg(qRound(m_canvas->zoomPercent()));
+    const QString page = n ? tr("%1 / %2").arg(p + 1).arg(n) : QString(), zoom = tr("%1 %").arg(qRound(m_canvas->zoomPercent()));
     if (page != m_pageBtn->text() || zoom != m_zoomBtn->text()) {
         const bool wider = page.size() != m_pageBtn->text().size() || zoom.size() != m_zoomBtn->text().size();
         m_pageBtn->setText(page);
@@ -912,7 +921,12 @@ void MainWindow::quickAddPage(bool atEnd)
     Document *d = current();
     if (!d)
         return;
-    const PageState &ref = d->page(atEnd ? d->pageCount() - 1 : m_canvas->currentPage());
+    addPages(paperLike(atEnd ? d->pageCount() - 1 : m_canvas->currentPage()), 1, atEnd ? PagePanel::End : PagePanel::After);
+}
+
+PageState MainWindow::paperLike(int page) const
+{
+    const PageState &ref = current()->page(page);
     PageState p;
     p.blank = true;
     if (ref.blank) {
@@ -922,7 +936,7 @@ void MainWindow::quickAddPage(bool atEnd)
         p.tpl = m_tools->newPage.tpl;
         p.size = m_tools->newPage.paper == -2 ? ref.size : m_tools->newPage.sizePt();
     }
-    addPages(p, 1, atEnd ? PagePanel::End : PagePanel::After);
+    return p;
 }
 
 QVector<int> MainWindow::scopePages(int scope) const
@@ -993,17 +1007,55 @@ void MainWindow::choosePdfPages(int at)
     FilePicker::choose(this, FilePicker::Pdf, tr("PDF-Seiten einfügen"), {}, [=, this](const QString &f) { insertPdfPages(f, at); });
 }
 
-void MainWindow::insertPdfPages(const QString &file, int at)
+void MainWindow::loadToInsert(const QString &file, bool sheets, const std::function<void(std::shared_ptr<PdfSource>, QVector<int>, int)> &f)
 {
     if (file.isEmpty() || !current())
         return;
     QPointer<Document> d = current();
     loadAsync(file, {}, [=, this](std::shared_ptr<PdfSource> s, int, const QString &err) {
-        if (!s || !d)
+        if (!d || current() != d)
+            return;
+        if (!s)
             return toast(tr("Einfügen nicht möglich. %1").arg(err));
-        d->insertPages(at, PdfSource::stateFor(s).pages);
-        if (current() == d)
-            m_canvas->goToPage(at);
+        if (s->pageCount() == 1)
+            return f(s, {0}, 1);
+        PagePicker::choose(this, tr("Welche Seiten?"), s, sheets, [=, this](const QVector<int> &pages, int perSheet) {
+            if (d && current() == d)
+                f(s, pages, perSheet);
+        });
+    });
+}
+
+// Enthält eine Seite Notizen, werden sie fest eingerechnet: Ein Objekt zeigt nur den Seiteninhalt
+static std::shared_ptr<PdfSource> withNotesInside(const std::shared_ptr<PdfSource> &s, const QVector<int> &pages)
+{
+    if (std::none_of(pages.begin(), pages.end(), [&](int i) { return !s->info(i).items.isEmpty() || s->info(i).ext.any(); }))
+        return s;
+    WriteOptions o;
+    o.flattenAll = true;
+    const auto flat = PdfSource::open(writePdf(PdfSource::stateFor(s), o));
+    return flat ? flat : s;
+}
+
+void MainWindow::insertPdfPages(const QString &file, int at)
+{
+    loadToInsert(file, true, [=, this](const std::shared_ptr<PdfSource> &s, const QVector<int> &pages, int perSheet) {
+        QVector<PagePtr> l;
+        if (perSheet > 1) {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QString err;
+            const auto sheets = makeHandout(withNotesInside(s, pages), pages, perSheet, paperLike(std::clamp(at - 1, 0, current()->pageCount() - 1)), &err);
+            QApplication::restoreOverrideCursor();
+            if (!sheets)
+                return toast(tr("Einfügen nicht möglich. %1").arg(err));
+            l = PdfSource::stateFor(sheets).pages;
+        } else {
+            const QVector<PagePtr> all = PdfSource::stateFor(s).pages;
+            for (int i : pages)
+                l << all[i];
+        }
+        current()->insertPages(at, l);
+        m_canvas->goToPage(at);
     });
 }
 
@@ -1011,52 +1063,51 @@ void MainWindow::insertPdfObjectDialog()
 {
     if (!current())
         return;
-    FilePicker::choose(this, FilePicker::Pdf, tr("PDF-Seite als Objekt einfügen"), {}, [this](const QString &f) {
-        loadAsync(f, {}, [this](std::shared_ptr<PdfSource> s, int, const QString &err) {
-            if (!s || !current())
-                return toast(tr("Einfügen nicht möglich. %1").arg(err));
-            if (s->pageCount() == 1)
-                return insertPdfObject(s, 0);
-            // Welche Seite? Vorschau mit Regler
-            auto *q = new Sheet(this, tr("Welche Seite?"), 460);
-            auto *pic = new QLabel;
-            pic->setFixedHeight(360);
-            pic->setAlignment(Qt::AlignCenter);
-            q->body()->addWidget(pic);
-            auto *n = new Stepper(tr("Seite"), 1, s->pageCount(), 1);
-            q->body()->addWidget(n);
-            const DocState st = PdfSource::stateFor(s);
-            const auto show = [=, this] {
-                const PageState &p = *st.pages[n->value() - 1];
-                const double k = std::min(400 / p.rect().width(), 350 / p.rect().height()), dpr = devicePixelRatioF();
-                QImage img = TileRenderer::renderPage(p, k * dpr);
-                img.setDevicePixelRatio(dpr);
-                pic->setPixmap(QPixmap::fromImage(img));
-            };
-            show();
-            connect(n, &Stepper::changed, pic, show);
-            q->addButton(tr("Abbrechen"), TextButton::Tonal, [q] { q->done(); });
-            q->addButton(tr("Einfügen"), TextButton::Primary, [=, this] {
-                const int page = n->value() - 1;
-                q->done();
-                insertPdfObject(s, page);
-            });
-            q->open();
-        });
+    FilePicker::choose(this, FilePicker::Pdf, tr("PDF-Seite als Objekt einfügen"), {}, [this](const QString &f) { placePdf(f); });
+}
+
+void MainWindow::placePdf(const QString &file, std::optional<QPointF> at)
+{
+    loadToInsert(file, false, [=, this](const std::shared_ptr<PdfSource> &s, const QVector<int> &pages, int) {
+        m_canvas->insertPdfObjects(withNotesInside(s, pages), pages, at);
     });
 }
 
-void MainWindow::insertPdfObject(const std::shared_ptr<PdfSource> &src, int page)
+// Dateien aus dem Dateimanager. at: Stelle auf dem Papier (Canvas-Koordinaten)
+void MainWindow::takeFiles(const QStringList &files, std::optional<QPointF> at, bool onPaper)
 {
-    std::shared_ptr<PdfSource> s = src;
-    // Enthält die Seite Notizen, werden sie für das Objekt fest eingerechnet
-    if (!s->info(page).items.isEmpty() || s->info(page).ext.any()) {
-        WriteOptions o;
-        o.flattenAll = true;
-        if (const auto flat = PdfSource::open(writePdf(PdfSource::stateFor(s), o)))
-            s = flat;
+    QStringList pdfs, others;
+    for (const QString &f : files)
+        (f.endsWith(".pdf", Qt::CaseInsensitive) ? pdfs : others) << f;
+    onPaper &= inDocument();
+    if (!others.isEmpty() && !onPaper) {
+        toast(inDocument() ? tr("Zieh Bilder auf das Papier.") : tr("Öffne zuerst eine Notiz, dann kannst du Bilder einfügen."));
+    } else if (!others.isEmpty()) {
+        QList<QByteArray> data;
+        for (const QString &f : others)
+            if (QFile file(f); !QFileInfo(f).isDir() && file.open(QIODevice::ReadOnly))
+                data << file.readAll();
+        m_canvas->finishEditing();
+        if (const int bad = others.size() - m_canvas->insertImages(data, at); bad > 0)
+            toast(others.size() == 1 ? tr("%1 ist kein Bild, das sich einfügen lässt.").arg(QFileInfo(others.first()).fileName())
+                                     : tr("%1 von %2 Dateien sind keine Bilder, die sich einfügen lassen.").arg(bad).arg(others.size()));
     }
-    m_canvas->insertPdfObject(s, page);
+    if (pdfs.size() == 1 && onPaper)
+        return askPdf(pdfs.first(), at);
+    for (const QString &f : pdfs)
+        openPath(f);
+}
+
+void MainWindow::askPdf(const QString &file, std::optional<QPointF> at)
+{
+    const QString name = QFileInfo(file).completeBaseName();
+    const int page = at ? m_canvas->pageUnder(*at) : m_canvas->currentPage();
+    const QPoint pos = m_canvas->mapTo(centralWidget(), at ? at->toPoint() : m_canvas->rect().center());
+    Menu::openAt(this, pos,
+                 {{"external", tr("Öffnen"), [=, this] { openPath(file); }},
+                  {"pages", tr("Seiten einfügen"), [=, this] { insertPdfPages(file, page + 1); }},
+                  {"pdf", tr("Als Bild auf die Seite"), [=, this] { placePdf(file, at); }}},
+                 name.size() > 34 ? name.left(32) + QStringLiteral(" …") : name);
 }
 
 void MainWindow::insertTable(int rows, int cols)
@@ -1138,7 +1189,7 @@ void MainWindow::exportImages()
     FilePicker::choose(this, FilePicker::Folder, tr("Als Bild speichern in"), QFileInfo(d->path()).path(), [=, this](const QString &dir) {
         int n = 0;
         for (const auto &p : pages)
-            n += TileRenderer::renderPage(*p.second, 200 / 72.0).save(paths::freeName(QStringLiteral("%1/%2 Seite %3.png").arg(dir, title).arg(p.first + 1)));
+            n += TileRenderer::renderPage(*p.second, 200 / 72.0).save(paths::freeName(dir + "/" + tr("%1 Seite %2").arg(title).arg(p.first + 1) + ".png"));
         toast(n == 1 ? tr("Bild gespeichert") : tr("%1 Bilder gespeichert").arg(n));
     });
 }
@@ -1341,6 +1392,8 @@ void MainWindow::contextMenu(const QPoint &pos)
         return;
     const QPoint at = m_canvas->mapTo(centralWidget(), pos);
     QVector<MenuItem> l;
+    if (m_canvas->canCropSelection() && !m_canvas->isCropping())
+        l << MenuItem{"snip", tr("Zuschneiden"), [this] { m_canvas->startCrop(); }};
     if (m_canvas->hasSelection())
         l << MenuItem{"copy", tr("Kopieren"), [this] { m_canvas->copySelection(); }}
           << MenuItem{"cut", tr("Ausschneiden"), [this] { m_canvas->cutSelection(); }}
@@ -1393,25 +1446,41 @@ void MainWindow::changeEvent(QEvent *e)
     }
 }
 
+static QStringList localFiles(const QMimeData *m)
+{
+    QStringList l;
+    for (const QUrl &u : m->urls())
+        if (u.isLocalFile())
+            l << u.toLocalFile();
+    return l;
+}
+
 void MainWindow::dragEnterEvent(QDragEnterEvent *e)
 {
-    if (e->mimeData()->hasUrls())
+    if (!Sheet::active() && (!localFiles(e->mimeData()).isEmpty() || (e->mimeData()->hasImage() && inDocument())))
         e->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent *e)
 {
-    for (const QUrl &u : e->mimeData()->urls()) {
-        const QString f = u.toLocalFile();
-        if (f.endsWith(".pdf", Qt::CaseInsensitive)) {
-            openPath(f);
-        } else if (current() && m_stack->currentIndex() == 1) {
-            QFile file(f);
-            if (file.open(QIODevice::ReadOnly))
-                m_canvas->insertImage(file.readAll());
-        }
+    const QPointF at = m_canvas->mapFrom(this, e->position());
+    const bool onPaper = inDocument() && m_canvas->rect().contains(at.toPoint()); // auch unter Leiste und Schnellkreis
+    const QStringList files = localFiles(e->mimeData());
+    QByteArray png;
+    if (files.isEmpty() && onPaper) { // Bild direkt aus einem anderen Programm, etwa dem Browser
+        QBuffer b(&png);
+        b.open(QIODevice::WriteOnly);
+        qvariant_cast<QImage>(e->mimeData()->imageData()).save(&b, "PNG");
     }
     e->acceptProposedAction();
+    // Erst nach dem Loslassen: Das andere Programm wartet, bis dieses Ereignis fertig ist
+    QTimer::singleShot(0, this, [=, this] {
+        activateWindow();
+        if (!files.isEmpty())
+            takeFiles(files, onPaper ? std::optional(at) : std::nullopt, onPaper);
+        else if (!png.isEmpty())
+            m_canvas->insertImages({png}, at);
+    });
 }
 
 bool MainWindow::eventFilter(QObject *o, QEvent *e)

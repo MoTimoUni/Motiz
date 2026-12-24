@@ -1,5 +1,5 @@
 #!/bin/bash
-# Richtet das Surface unter Kubuntu 26.04 ein: Surface-Kernel (Stift und Touch) und Notizblatt.
+# Richtet das Surface unter Kubuntu 26.04 ein: Surface-Kernel (Stift und Touch) und Motiz.
 # Braucht kein Internet. Aufruf im Ordner "Surface-Dateien":   bash einrichten.sh
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 if [ "$(id -u)" != 0 ]; then
@@ -49,5 +49,5 @@ command -v update-grub >/dev/null && update-grub
 K=$(ls /boot/vmlinuz-*surface* 2>/dev/null | tail -1)
 [ -n "$K" ] || fertig "Der Surface-Kernel fehlt in /boot."
 echo
-echo "FERTIG. Installiert: ${K#/boot/vmlinuz-} und Notizblatt $(dpkg-query -W -f='${Version}' notizblatt)."
-echo "Jetzt neu starten. Danach gehen Stift und Touch, und Notizblatt steht im Startmenü."
+echo "FERTIG. Installiert: ${K#/boot/vmlinuz-} und Motiz $(dpkg-query -W -f='${Version}' motiz)."
+echo "Jetzt neu starten. Danach gehen Stift und Touch, und Motiz steht im Startmenü."

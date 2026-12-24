@@ -28,6 +28,7 @@ struct StrokePoint {
 enum class ItemType : quint8 { Stroke, Shape, Table, Text, Image, PdfClip, TextMark };
 enum class PenKind : quint8 { Ballpoint, Fountain, Calligraphy, Brush, Pencil, Highlighter, Count };
 enum class LineDash : quint8 { Solid, Dashed, Dotted, DashDot, Count };
+enum class TextAlign : quint8 { Auto, Left, Center, Right }; // Auto: in Formen mittig, sonst links
 enum class MarkKind : quint8 { Highlight, Underline, StrikeOut, Squiggly };
 enum class ShapeKind : quint8 {
     Line, Arrow, DoubleArrow, Rect, RoundRect, Ellipse, Triangle, RightTriangle, Diamond,
@@ -51,6 +52,7 @@ struct DrawOp {
     bool grain = false;        // Bleistift-Körnung
     QImage image;              // Kind::Image
     QTransform imageXf;        // Einheitsquadrat -> Seite
+    QRectF src{0, 0, 1, 1};    // gezeigter Teil des Bildes, Anteile
 };
 using DrawOps = QVector<DrawOp>;
 
@@ -89,10 +91,14 @@ struct Item {
     QString family = QStringLiteral("Sans");
     double fontSize = 14;
     bool bold = false, italic = false;
+    TextAlign align = TextAlign::Auto;
+    bool textTop = false;       // in Formen oben statt in der Mitte
+    QColor textColor;           // ungültig: wie color
 
     // Bild
     QByteArray imageData;       // Original (JPEG/PNG)
     QImage image;
+    QRectF crop{0, 0, 1, 1};    // sichtbarer Teil, Anteile. Das Bild selbst bleibt ganz.
 
     // Ausschnitt oder Seite aus einer PDF, bleibt vektorscharf
     std::shared_ptr<PdfSource> clipSrc;
@@ -115,6 +121,8 @@ struct Item {
         return (type == ItemType::Stroke && pen == PenKind::Highlighter) ||
                (type == ItemType::TextMark && mark == MarkKind::Highlight);
     }
+    QColor ink() const { return textColor.isValid() ? textColor : color; } // Farbe des Texts
+    TextAlign aligned() const { return align != TextAlign::Auto ? align : type == ItemType::Shape ? TextAlign::Center : TextAlign::Left; }
     QTransform boxTransform() const;      // lokales Rechteck -> Seite (Drehung)
     QPolygonF outlinePolygon() const;     // gedrehtes Rechteck bzw. Bounds
 
@@ -161,6 +169,10 @@ QRectF shapeTextRect(const Item &shape);     // Platz für den Text, lokale (ung
 double shapeFontSize(const Item &shape);     // Schriftgröße, mit der der Text hineinpasst, höchstens fontSize
 constexpr double kLeastShapeFont = 6;        // kleiner schrumpft Text beim Schreiben nicht, dann wächst die Form
 ItemPtr withShapeText(Item shape, const QString &text);
+// Gewünschte Schriftgröße: Was nicht mehr hineinpasst, macht den Kasten größer, höchstens maxWidth breit (0 = beliebig)
+ItemPtr withTextSize(Item it, double size, double maxWidth = 0);
+double nextTextSize(double now, int dir);    // nächste übliche Größe, dir > 0 größer
+ItemPtr withRowsFitted(Item table);          // Zeilen so hoch, dass ihr Text hineinpasst
 double textHeight(const QString &text, const QString &family, double size, bool bold, bool italic, double width);
 
 const QImage &grainTile(); // Alpha8-Kachel für den Bleistift, wiederholbar

@@ -9,6 +9,7 @@
 #include <QPixmap>
 #include <QThreadPool>
 
+class PdfSource;
 class QStandardItemModel;
 
 // Vorschaubilder im Hintergrund, auf der Platte gemerkt
@@ -79,4 +80,30 @@ private:
     IconButton *m_up, *m_mk;
     QLineEdit *m_name = nullptr;
     QVector<QPair<QString, TextButton *>> m_places;
+};
+
+// Seiten einer PDF aussuchen: Vorschaubilder antippen oder „1-3, 8“ eintippen
+class PagePicker : public Sheet {
+    Q_OBJECT
+public:
+    // done bekommt die Seiten in der Reihenfolge der Datei, bei Abbruch wird es nicht aufgerufen
+    using Done = std::function<void(const QVector<int> &pages, int perSheet)>;
+    // sheets: auch „2, 3 oder 4 pro Blatt“ anbieten, sonst ist perSheet immer 1
+    static PagePicker *choose(QWidget *w, const QString &title, const std::shared_ptr<PdfSource> &src, bool sheets, const Done &done);
+    QVector<int> chosen() const;
+    QRect cardRect(int page) const;      // Vorschaubild samt Nummer, in Koordinaten der Liste
+    QListView *list() const { return m_list; }
+    static QVector<int> parse(const QString &text, int count);
+    static QString text(const QVector<int> &pages);
+private:
+    PagePicker(QWidget *w, const QString &title, const std::shared_ptr<PdfSource> &src, bool sheets, const Done &done);
+    int perSheet() const { return m_sheets && m_sheets->value() > 0 ? m_sheets->value() + 1 : 1; }
+    void refresh();                      // Beschriftung der Knöpfe
+    void setChosen(const QVector<int> &pages, bool typed);
+    bool eventFilter(QObject *o, QEvent *e) override;
+    QListView *m_list;
+    QLineEdit *m_edit;
+    TextButton *m_all, *m_ok;
+    Segments *m_sheets = nullptr;
+    int m_last = -1;
 };

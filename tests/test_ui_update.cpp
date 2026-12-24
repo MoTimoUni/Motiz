@@ -13,9 +13,9 @@ class TestUiUpdate : public QObject {
     QList<QByteArray> m_asked;
     QList<QPair<QString, QStringList>> m_started;
 #ifdef Q_OS_WIN
-    const QByteArray m_id = "notizblatt", m_file = "notizblatt-9.exe";
+    const QByteArray m_id = "notizblatt", m_file = "motiz-9.exe";
 #else
-    const QByteArray m_id = "notizblatt-linux", m_file = "notizblatt-9.deb";
+    const QByteArray m_id = "notizblatt-linux", m_file = "motiz-9.deb";
 #endif
     void offer(const QByteArray &version, const QByteArray &data, QByteArray sha = {})
     {
@@ -163,10 +163,13 @@ private slots:
     {
         Ui u;
         QCOMPARE(QSettings().value("version").toString(), QString(NB_VERSION));
-        QSettings().setValue("version", "0.1.0");
-        MainWindow w;
-        w.show();
-        QTRY_VERIFY(w.findChild<Toast *>()->isVisible() && w.findChild<Toast *>()->text().contains(NB_VERSION));
+        // Bis 0.4 hieß das Programm anders
+        for (const auto &[before, says] : {std::pair{"0.4.2", "Notizblatt heißt jetzt Motiz"}, std::pair{"0.5.0-vorab", NB_VERSION}}) {
+            QSettings().setValue("version", before);
+            MainWindow w;
+            w.show();
+            QTRY_VERIFY(w.findChild<Toast *>()->isVisible() && w.findChild<Toast *>()->text().contains(says));
+        }
     }
 };
 UI_TEST_MAIN(TestUiUpdate)

@@ -940,6 +940,8 @@ bool Canvas::singleLine() const
 
 int Canvas::selectionPage() const { return m_doc ? m_doc->indexOf(m_sel.page) : -1; }
 
+static QRectF uprightBox(const Item &it) { return it.isBox() ? it.boxTransform().mapRect(it.rect) : it.bounds; }
+
 QPolygonF Canvas::selectionOutline() const
 {
     const ItemList &l = m_changed.isEmpty() ? m_sel.items : m_changed;
@@ -979,7 +981,7 @@ QVector<QPair<int, QPointF>> Canvas::handles() const
         if (hh > min || text)
             h << qMakePair(int(HRight), (c[1] + c[2]) / 2) << qMakePair(int(HLeft), (c[0] + c[3]) / 2);
     }
-    if (m_fresh)
+    if (m_fresh || m_crop || m_editor)
         return h;
     const QPointF top = (c[0] + c[1]) / 2, mid = (c[0] + c[2]) / 2;
     const QPointF up = dist(top, mid) > 0.1 ? (top - mid) / dist(top, mid) : QPointF(0, -1);
@@ -993,6 +995,10 @@ QRect Canvas::selectionRect() const
     if (page < 0 || m_sel.items.isEmpty())
         return {};
     QRectF r = pageToDev(page).map(selectionOutline()).boundingRect();
+    if (m_crop) { // Platz lassen, damit man die Ränder wieder bis ganz außen ziehen kann
+        const Item &it = *m_sel.items[0];
+        r = r.united((it.boxTransform() * pageToDev(page)).mapRect(uncropped(it)));
+    }
     const double k = dpr();
     return QRectF(r.x() / k, r.y() / k, r.width() / k, r.height() / k).toAlignedRect();
 }
@@ -1002,6 +1008,8 @@ void Canvas::paintSelection(QPainter &p)
     const int page = selectionPage();
     if (page < 0 || m_sel.items.isEmpty())
         return;
+    if (m_crop)
+        return paintCrop(p, page);
     const double k = dpr();
     const QColor accent = theme::accents()[theme::accent()].light;
     if (m_lifted) {
@@ -1017,6 +1025,11 @@ void Canvas::paintSelection(QPainter &p)
             p.drawImage(m_selImageRect, m_selImage);
         }
         p.restore();
+    }
+    if (!m_guideLines.isEmpty()) { // eigene Farbe, damit man sie nicht für den Rahmen hält
+        p.setPen(QPen(QColor(0xE0, 0x3A, 0x8C), 1.4 * k));
+        for (const QLineF &l : std::as_const(m_guideLines))
+            p.drawLine(toDev(page, l.p1()), toDev(page, l.p2()));
     }
     if (m_action == Action::Move)
         p.setOpacity(0.5);
@@ -1065,6 +1078,37 @@ void Canvas::paintSelection(QPainter &p)
     }
 }
 
+void Canvas::paintCrop(QPainter &p, int page)
+{
+    const Item &it = m_changed.isEmpty() ? *m_sel.items[0] : *m_changed[0];
+    const double k = dpr();
+    const QRectF all = uncropped(it);
+    p.save();
+    p.setTransform(it.boxTransform() * pageToDev(page) * QTransform::fromScale(1 / k, 1 / k), false);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.setOpacity(it.opacity * 0.3);
+    p.drawImage(all, m_cropImage);
+    p.setOpacity(it.opacity);
+    p.setClipRect(it.rect);
+    if (it.type == ItemType::PdfClip)
+        p.fillRect(it.rect, Qt::white);
+    p.drawImage(all, m_cropImage);
+    p.restore();
+
+    const QColor accent = theme::accents()[theme::accent()].light;
+    const QTransform x = it.boxTransform() * pageToDev(page);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 150), 1.2 * k, Qt::DashLine));
+    p.drawPolygon(x.map(QPolygonF(QList<QPointF>{all.topLeft(), all.topRight(), all.bottomRight(), all.bottomLeft()})));
+    p.setPen(QPen(accent, 2.4 * k));
+    p.drawPolygon(pageToDev(page).map(selectionOutline()));
+    p.setBrush(Qt::white);
+    for (const auto &h : handles()) {
+        const double r = (h.first >= HTop ? 6 : 8.5) * k;
+        p.drawRoundedRect(QRectF(h.second.x() - r, h.second.y() - r, 2 * r, 2 * r), 2.5 * k, 2.5 * k); // eckig: hier wird geschnitten
+    }
+}
+
 void Canvas::lift(bool on)
 {
     if (on == m_lifted)
@@ -1101,7 +1145,8 @@ void Canvas::clearSelection()
         lift(false);
     const bool had = hasSelection();
     m_sel = m_placed = {};
-    m_fresh = false;
+    m_fresh = m_crop = false;
+    m_cropImage = QImage();
     m_changed.clear();
     m_xf = {};
     if (had) {
@@ -1120,7 +1165,18 @@ void Canvas::validateSelection()
         for (const ItemPtr &it : m_sel.items)
             if (m_doc->page(page).items.contains(it))
                 keep << it;
+    if (m_crop && keep.isEmpty() && page >= 0) { // Rückgängig beim Zuschneiden: gleiches Bild, anderer Rand
+        for (const ItemPtr &it : m_doc->page(page).items)
+            if (it->id == m_sel.items[0]->id && canCrop(*it)) {
+                m_sel.items = {it};
+                update();
+                emit selectionChanged();
+                return;
+            }
+    }
     if (keep.size() != m_sel.items.size()) {
+        m_crop = false;
+        m_cropImage = QImage();
         m_sel.items = keep;
         update();
         emit selectionChanged();
@@ -1132,6 +1188,10 @@ void Canvas::select(int page, const ItemList &items, bool fresh)
     if (m_lifted)
         lift(false);
     m_fresh = fresh;
+    if (m_crop && items != m_sel.items) { // Antippen des Bildes selbst beendet das Zuschneiden nicht
+        m_crop = false;
+        m_cropImage = QImage();
+    }
     m_sel.page = m_doc->page(page).id;
     m_sel.items = items;
     m_changed.clear();
@@ -1231,8 +1291,81 @@ void Canvas::beginTransform(const Input &in, Action a, int handle)
     m_start = in;
     m_xf = {};
     m_changed.clear();
+    findGuides();
     lift(true);
     emit selectionChanged(); // Leiste ausblenden
+}
+
+// ---- Hilfslinien
+
+void Canvas::findGuides()
+{
+    m_guidesX.clear();
+    m_guidesY.clear();
+    m_guideLines.clear();
+    m_guideBox = {};
+    // Handschrift schiebt man nach Augenmaß, sie hat keine Kanten
+    if (!m_tools->snap || m_crop || std::none_of(m_sel.items.begin(), m_sel.items.end(), [](const ItemPtr &i) { return i->isBox(); }))
+        return;
+    const auto add = [this](const QRectF &r) {
+        for (double x : {r.left(), r.center().x(), r.right()})
+            m_guidesX << Guide{x, r};
+        for (double y : {r.top(), r.center().y(), r.bottom()})
+            m_guidesY << Guide{y, r};
+    };
+    const PageState &s = m_doc->page(m_page);
+    add(s.rect());
+    if (s.ext.any())
+        add(s.baseRect());
+    int n = 0;
+    for (const ItemPtr &it : s.items)
+        if (m_sel.items.contains(it))
+            m_guideBox = m_guideBox.united(uprightBox(*it));
+        else if (it->isBox() && ++n < 400)
+            add(uprightBox(*it));
+}
+
+double Canvas::toGuide(const QVector<Guide> &g, std::initializer_list<double> edges) const
+{
+    double best = 6 * dpr() / m_scale, way = 0;
+    for (const Guide &i : g)
+        for (double e : edges)
+            if (std::abs(i.at - e) < best) {
+                best = std::abs(i.at - e);
+                way = i.at - e;
+            }
+    return way;
+}
+
+void Canvas::showGuides(const QRectF &b)
+{
+    const auto on = [](double a, double lo, double hi) { return std::abs(a - lo) < 0.02 || std::abs(a - hi) < 0.02 || std::abs(a - (lo + hi) / 2) < 0.02; };
+    for (const Guide &g : std::as_const(m_guidesX))
+        if (on(g.at, b.left(), b.right()))
+            m_guideLines << QLineF(g.at, std::min(b.top(), g.of.top()), g.at, std::max(b.bottom(), g.of.bottom()));
+    for (const Guide &g : std::as_const(m_guidesY))
+        if (on(g.at, b.top(), b.bottom()))
+            m_guideLines << QLineF(std::min(b.left(), g.of.left()), g.at, std::max(b.right(), g.of.right()), g.at);
+}
+
+bool Canvas::canFillWidth() const
+{
+    return m_sel.items.size() == 1 && (m_sel.items[0]->type == ItemType::Image || m_sel.items[0]->type == ItemType::PdfClip);
+}
+
+void Canvas::fillPageWidth()
+{
+    const int page = selectionPage();
+    if (page < 0 || !canFillWidth())
+        return;
+    constexpr double margin = 24; // ein schmaler Rand, sonst schneidet der Drucker etwas ab
+    const QRectF pr = m_doc->page(page).rect().adjusted(margin, margin, -margin, -margin), b = uprightBox(*m_sel.items[0]);
+    const double s = std::min(pr.width() / b.width(), pr.height() / b.height()), h = b.height() * s;
+    const QPointF to(pr.center().x(), std::clamp(b.top(), pr.top(), std::max(pr.top(), pr.bottom() - h)) + h / 2);
+    modifySelection([&](Item &i) {
+        const ItemPtr n = transformed(i, QTransform::fromTranslate(-b.center().x(), -b.center().y()) * QTransform::fromScale(s, s) * QTransform::fromTranslate(to.x(), to.y()));
+        i = n->type == ItemType::PdfClip ? *withClipPreview(n) : *n;
+    });
 }
 
 void Canvas::editSelected()
@@ -1247,7 +1380,6 @@ void Canvas::editSelected()
         editCell(page, it, 0);
     else if (holdsText(*it))
         editText(page, it->rect.center(), it);
-    emit selectionChanged();
 }
 
 void Canvas::updateTransform(const Input &in)
@@ -1264,11 +1396,26 @@ void Canvas::updateTransform(const Input &in)
         return r;
     }();
     const Item &one = *m_sel.items[0];
+    if (m_crop)
+        return updateCrop(p0, p);
+    m_guideLines.clear();
+    // Mit Alt und auf dem Weg zu einer anderen Seite rastet nichts ein
+    const bool snaps = !m_guidesX.isEmpty() && !(in.mods & Qt::AltModifier) && pageAt(in.pos, true) == m_page;
+    const bool upright = !singleBox() || one.angle == 0;
     switch (m_action) {
     case Action::Move: {
         QPointF d = p - p0;
-        if (in.mods & Qt::ShiftModifier)
-            std::abs(d.x()) > std::abs(d.y()) ? d.setY(0) : d.setX(0);
+        const bool lock = in.mods & Qt::ShiftModifier, wide = std::abs(d.x()) > std::abs(d.y());
+        if (lock)
+            wide ? d.setY(0) : d.setX(0);
+        if (snaps) {
+            const QRectF b = m_guideBox.translated(d);
+            if (!lock || wide)
+                d.rx() += toGuide(m_guidesX, {b.left(), b.center().x(), b.right()});
+            if (!lock || !wide)
+                d.ry() += toGuide(m_guidesY, {b.top(), b.center().y(), b.bottom()});
+            showGuides(m_guideBox.translated(d));
+        }
         m_xf = QTransform::fromTranslate(d.x(), d.y());
         break;
     }
@@ -1287,14 +1434,28 @@ void Canvas::updateTransform(const Input &in)
         const bool freeform = singleBox() && (one.type == ItemType::Shape || one.type == ItemType::Table);
         if (freeform && !(in.mods & Qt::ShiftModifier)) {
             const QTransform inv = one.boxTransform().inverted();
-            QRectF r(inv.map(anchor), inv.map(corner + (p - p0)));
+            QPointF to = inv.map(corner + (p - p0));
+            if (snaps && upright)
+                to += QPointF(toGuide(m_guidesX, {to.x()}), toGuide(m_guidesY, {to.y()}));
+            QRectF r(inv.map(anchor), to);
             r = r.normalized();
             r.setSize(r.size().expandedTo(QSizeF(4, 4)));
             m_changed = {withRect(one, r)};
+            if (snaps && upright)
+                showGuides(r);
         } else {
             const QPointF d0 = corner - anchor, d1 = corner + (p - p0) - anchor;
             const double l2 = QPointF::dotProduct(d0, d0);
-            const double s = std::max(l2 > 0 ? QPointF::dotProduct(d0, d1) / l2 : 1, 0.03);
+            double s = std::max(l2 > 0 ? QPointF::dotProduct(d0, d1) / l2 : 1, 0.03);
+            if (snaps && upright && std::abs(d0.x()) > 1 && std::abs(d0.y()) > 1) { // das Seitenverhältnis bleibt, also rastet nur die nähere Kante ein
+                const QPointF c = anchor + d0 * s;
+                const double dx = toGuide(m_guidesX, {c.x()}), dy = toGuide(m_guidesY, {c.y()});
+                if (dx != 0 && (dy == 0 || std::abs(dx) <= std::abs(dy)))
+                    s = std::max(s + dx / d0.x(), 0.03);
+                else if (dy != 0)
+                    s = std::max(s + dy / d0.y(), 0.03);
+                showGuides(QRectF(anchor, anchor + d0 * s).normalized());
+            }
             m_xf = QTransform::fromTranslate(-anchor.x(), -anchor.y()) * QTransform::fromScale(s, s) *
                    QTransform::fromTranslate(anchor.x(), anchor.y());
         }
@@ -1302,13 +1463,18 @@ void Canvas::updateTransform(const Input &in)
     }
     case Action::Side: {
         const QTransform inv = one.boxTransform().inverted();
-        const QPointF d = inv.map(p) - inv.map(p0);
+        QPointF d = inv.map(p) - inv.map(p0);
         QRectF r = one.rect;
+        if (snaps && upright)
+            d += QPointF(m_handle == HRight ? toGuide(m_guidesX, {r.right() + d.x()}) : m_handle == HLeft ? toGuide(m_guidesX, {r.left() + d.x()}) : 0,
+                         m_handle == HTop ? toGuide(m_guidesY, {r.top() + d.y()}) : m_handle == HBottom ? toGuide(m_guidesY, {r.bottom() + d.y()}) : 0);
         if (m_handle == HRight) r.setRight(std::max(r.left() + 6, r.right() + d.x()));
         if (m_handle == HLeft) r.setLeft(std::min(r.right() - 6, r.left() + d.x()));
         if (m_handle == HTop) r.setTop(std::min(r.bottom() - 6, r.top() + d.y()));
         if (m_handle == HBottom) r.setBottom(std::max(r.top() + 6, r.bottom() + d.y()));
         m_changed = {withRect(one, r)};
+        if (snaps && upright)
+            showGuides(r);
         break;
     }
     case Action::Endpoint: {
@@ -1342,6 +1508,91 @@ void Canvas::updateTransform(const Input &in)
     }
     default: break;
     }
+    if (!m_changed.isEmpty() && one.type == ItemType::Table) { // Zeilen werden nicht niedriger als ihr Text
+        const ItemPtr n = withRowsFitted(*m_changed[0]);
+        const double more = n->rect.height() - m_changed[0]->rect.height();
+        const bool top = m_action != Action::TableLine && (m_handle == HTL || m_handle == HTR || m_handle == HTop); // die untere Kante bleibt
+        m_changed = {more > 0.01 && top ? withRect(*n, n->rect.translated(0, -more)) : n};
+    }
+    update();
+}
+
+// ---- Zuschneiden
+
+bool Canvas::canCropSelection() const { return m_sel.items.size() == 1 && canCrop(*m_sel.items[0]); }
+
+void Canvas::startCrop()
+{
+    if (m_crop || !canCropSelection())
+        return;
+    if (m_tools->tool() != Tool::Hand)
+        m_tools->setTool(Tool::Select); // mit dem Formwerkzeug entstünde neben dem Bild eine Form
+    if (!canCropSelection())
+        return;
+    const Item &it = *m_sel.items[0];
+    if (it.type == ItemType::PdfClip) {
+        Item all = it;
+        all.clipRect = QRectF(QPointF(0, 0), it.clipSrc->info(it.clipPage).size);
+        m_cropImage = renderClip(all, 3.0 * it.rect.width() / it.clipRect.width(), 2000);
+    } else {
+        // Beim Ziehen wird es ständig gezeichnet, Bildschirmgröße reicht
+        m_cropImage = std::max(it.image.width(), it.image.height()) > 2000 ? it.image.scaled(2000, 2000, Qt::KeepAspectRatio, Qt::SmoothTransformation) : it.image;
+    }
+    m_crop = true;
+    setFocus();
+    update();
+    emit selectionChanged();
+}
+
+void Canvas::endCrop()
+{
+    if (!m_crop)
+        return;
+    if (m_action != Action::None)
+        cancelAction();
+    m_crop = false;
+    m_cropImage = QImage();
+    update();
+    emit selectionChanged();
+}
+
+void Canvas::resetCrop()
+{
+    if (!canCropSelection())
+        return;
+    modifySelection([](Item &i) {
+        const ItemPtr n = withCrop(i, uncropped(i));
+        i = n->type == ItemType::PdfClip ? *withClipPreview(n) : *n;
+    });
+}
+
+void Canvas::updateCrop(const QPointF &from, const QPointF &to)
+{
+    const Item &one = *m_sel.items[0];
+    const QTransform inv = one.boxTransform().inverted();
+    const QPointF d = inv.map(to) - inv.map(from);
+    const QRectF all = uncropped(one);
+    QRectF r = one.rect;
+    const auto within = [](double v, double lo, double hi) { return std::max(lo, std::min(v, hi)); };
+    if (m_action == Action::Move) {
+        r.moveLeft(within(r.left() + d.x(), all.left(), all.right() - r.width()));
+        r.moveTop(within(r.top() + d.y(), all.top(), all.bottom() - r.height()));
+    } else {
+        // Mindestens so groß, dass sich die Griffe noch fassen lassen
+        const double least = 24 * dpr() / m_scale, w = std::min(least, r.width()), h = std::min(least, r.height());
+        if (m_handle == HTL || m_handle == HBL || m_handle == HLeft)
+            r.setLeft(within(r.left() + d.x(), all.left(), r.right() - w));
+        if (m_handle == HTR || m_handle == HBR || m_handle == HRight)
+            r.setRight(within(r.right() + d.x(), r.left() + w, all.right()));
+        if (m_handle == HTL || m_handle == HTR || m_handle == HTop)
+            r.setTop(within(r.top() + d.y(), all.top(), r.bottom() - h));
+        if (m_handle == HBL || m_handle == HBR || m_handle == HBottom)
+            r.setBottom(within(r.bottom() + d.y(), r.top() + h, all.bottom()));
+    }
+    if (r == one.rect)
+        m_changed.clear();
+    else
+        m_changed = {withCrop(one, r)};
     update();
 }
 
@@ -1358,12 +1609,13 @@ void Canvas::endTransform(const Input &in)
     const bool changed = result != m_sel.items;
     // Vorschau vergrößerter PDF-Ausschnitte nachschärfen
     for (ItemPtr &it : result)
-        if (it->type == ItemType::PdfClip && !m_sel.items.contains(it) && it->rect.width() * 3 > it->image.width() * 1.3 && it->image.width() < 2300)
+        if (it->type == ItemType::PdfClip && !m_sel.items.contains(it) &&
+            (m_crop || (it->rect.width() * 3 > it->image.width() * 1.3 && it->image.width() < 2300)))
             it = withClipPreview(it);
 
     // Auf eine andere Seite gezogen?
     int to = from;
-    if (a == Action::Move) {
+    if (a == Action::Move && !m_crop) {
         const int hit = pageAt(in.pos, true);
         if (hit >= 0 && hit != from) {
             to = hit;
@@ -1380,6 +1632,7 @@ void Canvas::endTransform(const Input &in)
     m_shownOf.reset();
     m_selImage = QImage();
     m_changed.clear();
+    m_guideLines.clear();
     m_xf = {};
     if (!changed) {
         m_action = Action::None;
@@ -1491,7 +1744,7 @@ Clip &clip() // wird mit der Zeichenfläche geleert: PDF-Quellen dürfen das Pro
     static Clip c;
     return c;
 }
-const char *kMime = "application/x-notizblatt-objekte";
+const char *kMime = "application/x-motiz-objekte";
 } // namespace
 
 Canvas::~Canvas() { clip() = {}; }
@@ -1577,7 +1830,14 @@ void Canvas::paste()
         select(page, n);
         return;
     }
-    if (m->hasImage()) {
+    // Im Explorer kopierte Dateien: nicht ihren Pfad als Text einfügen
+    QStringList files;
+    for (const QUrl &u : m->urls())
+        if (u.isLocalFile())
+            files << u.toLocalFile();
+    if (!files.isEmpty()) {
+        emit filesPasted(files);
+    } else if (m->hasImage()) {
         QByteArray d;
         QBuffer buf(&d);
         buf.open(QIODevice::WriteOnly);
@@ -1594,26 +1854,55 @@ void Canvas::paste()
     }
 }
 
-void Canvas::placeItem(Item it, QSizeF size)
+int Canvas::pageUnder(const QPointF &pos) const { return m_doc ? std::max(0, pageAt(pos * dpr(), true)) : 0; }
+
+void Canvas::placeItems(const QVector<Placed> &things, std::optional<QPointF> at)
 {
-    if (!m_doc)
+    if (!m_doc || things.isEmpty())
         return;
-    const int page = m_curPage;
+    const int page = at ? pageUnder(*at) : m_curPage;
     const QRectF view(toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight()));
-    const QRectF pr = m_doc->page(page).rect(), vis = view & pr;
-    const double s = std::min({1.0, vis.width() * 0.8 / size.width(), pr.height() * 0.8 / size.height()});
-    if (it.type != ItemType::Text)
-        size *= s;
-    it.rect = QRectF(vis.center() - QPointF(size.width() / 2, std::min(size.height(), vis.height()) / 2), size);
-    ItemPtr p = finalize(std::move(it));
-    if (p->type == ItemType::PdfClip)
-        p = withClipPreview(p);
+    const QRectF pr = m_doc->page(page).rect(), seen = view & pr, vis = seen.isEmpty() ? pr : seen;
+    // Möglichst quadratisch verteilen; jedes passt in sein Feld und wird nie größer als es ist
+    const int n = things.size(), cols = qCeil(std::sqrt(n)), rows = (n + cols - 1) / cols;
+    const double wide = (n > 1 ? pr : vis).width() * 0.8, space = std::min(10.0, 0.2 * wide / cols); // mehrere brauchen die ganze Seite, auch wenn man gerade nah dran ist
+    const double cw = (wide - space * (cols - 1)) / cols, ch = (pr.height() * 0.8 - space * (rows - 1)) / rows;
+    QVector<QRectF> spots;
+    QRectF all;
+    double y = 0;
+    for (int i = 0; i < n; i += cols) {
+        double x = 0, high = 0;
+        for (int k = i; k < std::min(n, i + cols); ++k) {
+            QSizeF size = things[k].size;
+            if (things[k].item.type != ItemType::Text)
+                size *= std::min({1.0, cw / size.width(), ch / size.height()});
+            spots << QRectF(QPointF(x, y), size);
+            all = all.united(spots.last());
+            x += size.width() + space;
+            high = std::max(high, size.height());
+        }
+        y += high + space;
+    }
+    QPointF to = vis.center() - QPointF(all.width() / 2, std::min(all.height(), vis.height()) / 2);
+    if (at)
+        to = toPage(page, *at * dpr()) - all.center();
+    if (at || n > 1) {
+        to.setX(std::max(pr.left(), std::min(to.x(), pr.right() - all.width())));
+        to.setY(std::max(pr.top(), std::min(to.y(), pr.bottom() - all.height())));
+    }
+    ItemList l;
+    for (int i = 0; i < n; ++i) {
+        Item it = things[i].item;
+        it.rect = spots[i].translated(to);
+        ItemPtr p = finalize(std::move(it));
+        l << (p->type == ItemType::PdfClip ? withClipPreview(p) : p);
+    }
     m_tools->setTool(Tool::Select);
-    m_doc->addItems(page, {p});
-    select(page, {p});
+    m_doc->addItems(page, l);
+    select(page, l);
 }
 
-bool Canvas::insertImage(const QByteArray &data)
+static bool imageItem(const QByteArray &data, Item &it)
 {
     QBuffer buf;
     buf.setData(data);
@@ -1625,7 +1914,6 @@ bool Canvas::insertImage(const QByteArray &data)
     QImage img = r.read();
     if (img.isNull())
         return false;
-    Item it;
     it.type = ItemType::Image;
     const bool big = std::max(img.width(), img.height()) > 3200;
     if (big)
@@ -1639,18 +1927,33 @@ bool Canvas::insertImage(const QByteArray &data)
         img.save(&o, img.hasAlphaChannel() ? "PNG" : "JPG", img.hasAlphaChannel() ? -1 : 90);
     }
     it.image = img;
-    placeItem(it, QSizeF(img.size()) * (72.0 / 110));
     return true;
 }
 
-void Canvas::insertPdfObject(const std::shared_ptr<PdfSource> &src, int page)
+int Canvas::insertImages(const QList<QByteArray> &data, std::optional<QPointF> at)
 {
-    Item it;
-    it.type = ItemType::PdfClip;
-    it.clipSrc = src;
-    it.clipPage = page;
-    it.clipRect = QRectF(QPointF(0, 0), src->info(page).size);
-    placeItem(it, it.clipRect.size() * 0.6);
+    QVector<Placed> l;
+    for (const QByteArray &d : data)
+        if (Item it; imageItem(d, it)) {
+            const QSizeF size = QSizeF(it.image.size()) * (72.0 / 110);
+            l << Placed{std::move(it), size};
+        }
+    placeItems(l, at);
+    return l.size();
+}
+
+void Canvas::insertPdfObjects(const std::shared_ptr<PdfSource> &src, const QVector<int> &pages, std::optional<QPointF> at)
+{
+    QVector<Placed> l;
+    for (int page : pages) {
+        Item it;
+        it.type = ItemType::PdfClip;
+        it.clipSrc = src;
+        it.clipPage = page;
+        it.clipRect = QRectF(QPointF(0, 0), src->info(page).size);
+        l << Placed{it, it.clipRect.size() * 0.6};
+    }
+    placeItems(l, at);
 }
 
 // ================================================================ Text
@@ -1660,6 +1963,7 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
     finishEditing();
     m_editPage = page;
     m_editCell = -1;
+    m_restyled = false;
     if (existing) {
         m_editStyle = *existing;
         m_sel = {m_doc->page(page).id, {existing}};
@@ -1686,16 +1990,12 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
         const double w = std::clamp(r.right() - pt.x() - 20, 80.0, 280.0);
         m_editStyle.rect = QRectF(pt.x() - 3, pt.y() - m_editStyle.fontSize * 0.75, w, m_editStyle.fontSize * 1.5);
     }
+    m_editWidth = m_editStyle.rect.width();
     auto *ed = new QTextEdit(this);
     m_editor = ed;
     ed->setAttribute(Qt::WA_NoMousePropagation); // Stift und Finger gehören dem Textfeld
     ed->setAcceptRichText(false);
     ed->setPlainText(m_editStyle.text);
-    if (m_editStyle.type == ItemType::Shape) {
-        QTextOption o = ed->document()->defaultTextOption();
-        o.setAlignment(Qt::AlignHCenter);
-        ed->document()->setDefaultTextOption(o);
-    }
     ed->setFrameShape(QFrame::NoFrame);
     ed->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1709,6 +2009,7 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
     ed->setFocus();
     ed->moveCursor(QTextCursor::End);
     revealEditor();
+    emit selectionChanged(); // die Leiste zeigt jetzt die Schrift
 }
 
 void Canvas::textAt(int page, const QPointF &pt)
@@ -1737,6 +2038,7 @@ void Canvas::editCell(int page, const ItemPtr &table, int cell)
 {
     finishEditing();
     m_editPage = page;
+    m_restyled = false;
     m_editItem = table;
     m_editCell = cell;
     m_editStyle = *table;
@@ -1749,11 +2051,16 @@ void Canvas::editCell(int page, const ItemPtr &table, int cell)
     ed->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     ed->installEventFilter(this);
+    connect(ed, &QTextEdit::textChanged, this, [this] {
+        placeEditor();
+        revealEditor();
+    });
     placeEditor();
     ed->show();
     ed->setFocus();
     ed->selectAll();
     revealEditor();
+    emit selectionChanged();
 }
 
 void Canvas::placeEditor()
@@ -1765,6 +2072,7 @@ void Canvas::placeEditor()
     double size = m_editStyle.fontSize;
     if (m_editCell >= 0) {
         r = tableCellRect(m_editStyle, m_editCell);
+        r.setHeight(std::max(r.height(), textHeight(m_editor->toPlainText(), m_editStyle.family, size, m_editStyle.bold, m_editStyle.italic, r.width() - 6) + 6));
     } else if (m_editStyle.type == ItemType::Shape) {
         // Das Feld wächst aus der Mitte und deckt den bisherigen Text ab
         const QRectF room = shapeTextRect(m_editStyle).adjusted(-3, 0, 3, 0);
@@ -1777,7 +2085,7 @@ void Canvas::placeEditor()
         size = fitted(m_editor->toPlainText());
         r = room;
         r.setHeight(std::max(high(m_editor->toPlainText(), size), m_editStyle.text.isEmpty() ? 0 : high(m_editStyle.text, fitted(m_editStyle.text))));
-        r.moveCenter(room.center());
+        m_editStyle.textTop ? r.moveTop(room.top() - 3) : r.moveCenter(room.center());
     } else {
         const double h = textHeight(m_editor->toPlainText(), m_editStyle.family, m_editStyle.fontSize, m_editStyle.bold, m_editStyle.italic,
                                     r.width() - 6) + 6;
@@ -1795,11 +2103,17 @@ void Canvas::placeEditor()
         x.setItalic(m_editStyle.italic);
         return x;
     }();
-    if (m_editor->font() != f || m_editor->property("pad").toDouble() != pad) {
+    const Qt::Alignment side = m_editStyle.aligned() == TextAlign::Center ? Qt::AlignHCenter : m_editStyle.aligned() == TextAlign::Right ? Qt::AlignRight : Qt::AlignLeft;
+    if (QTextOption o = m_editor->document()->defaultTextOption(); o.alignment() != side) {
+        o.setAlignment(side);
+        m_editor->document()->setDefaultTextOption(o);
+    }
+    if (m_editor->font() != f || m_editor->property("pad").toDouble() != pad || m_editor->property("ink").value<QColor>() != m_editStyle.ink()) {
         m_editor->setProperty("pad", pad);
+        m_editor->setProperty("ink", m_editStyle.ink());
         m_editor->setFont(f);
         m_editor->document()->setDocumentMargin(pad);
-        const QColor col = m_editStyle.color;
+        const QColor col = m_editStyle.ink();
         m_editor->setStyleSheet(QStringLiteral("QTextEdit{background:rgba(255,255,255,240);color:%1;border:2px solid %3;border-radius:3px;font-size:%2px;font-family:\"%4\";padding:0;}")
                                     .arg(col.name()).arg(f.pixelSize()).arg(theme::accents()[theme::accent()].light.name(), f.family()));
     }
@@ -1819,10 +2133,33 @@ void Canvas::revealEditor()
         scrollBy({0, top - f.top()});
 }
 
+QRect Canvas::editorRect() const
+{
+    if (!m_editor)
+        return {};
+    QRectF r = m_editor->geometry();
+    if (m_editItem) { // samt Form oder Tabelle
+        const QRectF b = pageToDev(m_editPage).mapRect(uprightBox(*m_editItem));
+        r = r.united(QRectF(b.topLeft() / dpr(), b.size() / dpr()));
+    }
+    return r.toAlignedRect();
+}
+
+bool Canvas::cursorLow() const
+{
+    return m_editor && m_editor->y() + m_editor->cursorRect().center().y() > (m_in.top() + height() - m_in.bottom()) / 2;
+}
+
 void Canvas::finishEditing()
 {
     if (!m_editor)
         return;
+    closeEditor();
+    emit selectionChanged();
+}
+
+void Canvas::closeEditor()
+{
     QTextEdit *ed = m_editor;
     m_editor = nullptr;
     const QString text = ed->toPlainText();
@@ -1847,7 +2184,7 @@ void Canvas::finishEditing()
         while (t.cells.size() < t.cols.size() * t.rows.size())
             t.cells << QString();
         t.cells[cell] = text;
-        l[at] = finalize(std::move(t));
+        l[at] = withRowsFitted(std::move(t));
         const bool selected = m_sel.items.contains(old);
         const ItemPtr n = l[at];
         if (selected)
@@ -1864,7 +2201,6 @@ void Canvas::finishEditing()
             m_sel.items = {n};
             m_doc->setItems(m_editPage, l, old->bounds.united(n->bounds));
         }
-        emit selectionChanged();
         return;
     }
     if (at >= 0) {
@@ -1872,18 +2208,16 @@ void Canvas::finishEditing()
             m_sel = {};
             l.removeAt(at);
             m_doc->setItems(m_editPage, l, old->bounds);
-            emit selectionChanged();
             return;
         }
-        if (text == old->text)
+        if (text == old->text && !m_restyled)
             return;
-        Item t = *old;
+        Item t = m_editStyle;
         t.text = text;
         const ItemPtr n = finalize(std::move(t));
         l[at] = n;
         m_sel.items = {n};
         m_doc->setItems(m_editPage, l, old->bounds.united(n->bounds));
-        emit selectionChanged();
         return;
     }
     if (text.trimmed().isEmpty())
@@ -1899,7 +2233,7 @@ void Canvas::storeEditing()
     if (!m_editor || !m_doc)
         return;
     const QString text = m_editor->toPlainText();
-    if (m_editItem ? text == (m_editCell >= 0 ? m_editItem->cells.value(m_editCell) : m_editItem->text) : text.trimmed().isEmpty())
+    if (m_editItem ? !m_restyled && text == (m_editCell >= 0 ? m_editItem->cells.value(m_editCell) : m_editItem->text) : text.trimmed().isEmpty())
         return; // nichts Neues
     const QTextCursor c = m_editor->textCursor();
     const int page = m_editPage, cell = m_editCell, pos = c.position(), anchor = c.anchor();
@@ -1919,7 +2253,151 @@ void Canvas::storeEditing()
     t.setPosition(std::min(anchor, end));
     t.setPosition(std::min(pos, end), QTextCursor::KeepAnchor);
     m_editor->setTextCursor(t);
-    emit selectionChanged(); // Leiste ausblenden
+}
+
+// ---- Schrift gestalten
+
+static bool bearsText(const Item &it) { return it.type == ItemType::Text || it.type == ItemType::Table || (holdsText(it) && !it.text.isEmpty()); }
+
+bool Canvas::hasTextStyle() const
+{
+    return m_editor || std::any_of(m_sel.items.begin(), m_sel.items.end(), [](const ItemPtr &i) { return bearsText(*i); });
+}
+
+Item Canvas::textStyle() const
+{
+    Item s = m_editStyle;
+    if (m_editor) {
+        if (s.type == ItemType::Shape)
+            s.text = m_editor->toPlainText();
+    } else {
+        for (const ItemPtr &i : m_sel.items)
+            if (bearsText(*i)) {
+                s = *i;
+                break;
+            }
+    }
+    if (s.type == ItemType::Shape) // in vollen Formen ist der Text kleiner als gewünscht
+        s.fontSize = std::max(shapeFontSize(s), std::min(s.fontSize, kLeastShapeFont));
+    return s;
+}
+
+void Canvas::showItem(int page, const ItemPtr &old, const ItemPtr &now)
+{
+    ItemList l = m_doc->page(page).items;
+    const int at = int(l.indexOf(old));
+    if (at < 0)
+        return;
+    l[at] = now;
+    for (ItemPtr &s : m_sel.items)
+        if (s == old)
+            s = now;
+    m_doc->setItems(page, l, old->bounds.united(now->bounds));
+}
+
+void Canvas::restyle(const std::function<ItemPtr(const ItemPtr &)> &f)
+{
+    if (!m_doc)
+        return;
+    if (!m_editor) {
+        const int page = selectionPage();
+        if (page < 0)
+            return;
+        ItemList l = m_doc->page(page).items;
+        QRectF dirty;
+        for (ItemPtr &it : l) {
+            const int k = int(m_sel.items.indexOf(it));
+            if (k < 0 || !bearsText(*it))
+                continue;
+            const ItemPtr n = f(it);
+            dirty = dirty.united(it->bounds).united(n->bounds);
+            m_sel.items[k] = it = n;
+        }
+        if (dirty.isEmpty())
+            return;
+        m_doc->setItems(page, l, dirty);
+        update();
+        emit selectionChanged();
+        return;
+    }
+    const bool inShape = m_editStyle.type == ItemType::Shape, empty = m_editor->toPlainText().trimmed().isEmpty();
+    if (m_editItem && (m_editCell >= 0 || (inShape && !empty))) {
+        // Form und Tabelle liegen sichtbar unter dem Textfeld und ändern sich gleich mit
+        storeEditing();
+        if (!m_editor || !m_editItem)
+            return;
+        const ItemPtr n = f(m_editItem), old = std::exchange(m_editItem, n);
+        m_editStyle = *n;
+        showItem(m_editPage, old, n);
+    } else {
+        // Noch nicht auf dem Papier: Das Aussehen gilt ab jetzt auch für den nächsten Text
+        const bool fresh = !m_editItem || inShape;
+        const QString old = m_editStyle.text;
+        m_editStyle.text = inShape ? QString() : m_editor->toPlainText();
+        m_editStyle = *f(std::make_shared<const Item>(m_editStyle));
+        if (inShape)
+            m_editStyle.text = old; // gelöschter Text steht noch auf dem Papier, das Feld deckt ihn ab
+        m_restyled = true;
+        if (fresh) {
+            m_tools->textSize = m_editStyle.fontSize;
+            m_tools->textFamily = m_editStyle.family;
+            m_tools->textBold = m_editStyle.bold;
+            m_tools->textItalic = m_editStyle.italic;
+            if (!inShape)
+                m_tools->textColor = m_editStyle.color;
+            m_tools->changed();
+        }
+    }
+    placeEditor();
+    revealEditor();
+    update();
+    emit selectionChanged();
+}
+
+void Canvas::styleText(const std::function<void(Item &)> &f)
+{
+    restyle([&f](const ItemPtr &i) {
+        Item c = *i;
+        f(c);
+        return c.type == ItemType::Table ? withRowsFitted(std::move(c)) : finalize(std::move(c));
+    });
+}
+
+void Canvas::resizeText(const std::function<double(double)> &f)
+{
+    const int page = m_editor ? m_editPage : selectionPage();
+    if (page < 0 || !m_doc)
+        return;
+    const QRectF pr = m_doc->page(page).rect();
+    if (m_editor && m_editStyle.type == ItemType::Text)
+        m_editStyle.rect.setWidth(m_editWidth); // von der ursprünglichen Breite aus rechnen
+    QVector<QPair<ItemPtr, ItemPtr>> sized;
+    restyle([&](const ItemPtr &i) {
+        ItemPtr base = i;
+        for (const auto &s : m_sized)
+            if (s.first == i)
+                base = s.second;
+        const double now = holdsText(*i) ? shapeFontSize(*i) : i->fontSize;
+        ItemPtr n = withTextSize(*base, std::clamp(f(now), 4.0, 400.0), pr.width() * 0.96);
+        if (const QRectF b = n->bounds; pr.contains(base->bounds) && !pr.contains(b)) { // auf der Seite bleiben
+            const double dx = std::max(0.0, pr.left() - b.left()) - std::max(0.0, b.right() - pr.right());
+            const double dy = std::max(-std::max(0.0, b.bottom() - pr.bottom()), pr.top() - b.top());
+            n = transformed(*n, QTransform::fromTranslate(dx, dy));
+        }
+        sized << qMakePair(n, base);
+        return n;
+    });
+    m_sized = sized;
+}
+
+void Canvas::setTextSize(double pt)
+{
+    resizeText([pt](double) { return pt; });
+}
+
+void Canvas::stepTextSize(int dir)
+{
+    resizeText([dir](double now) { return nextTextSize(now, dir); });
 }
 
 bool Canvas::eventFilter(QObject *o, QEvent *e)
@@ -1928,6 +2406,11 @@ bool Canvas::eventFilter(QObject *o, QEvent *e)
         auto *k = static_cast<QKeyEvent *>(e);
         if (k->key() == Qt::Key_Escape || (k->key() == Qt::Key_Return && (k->modifiers() & Qt::ControlModifier))) {
             finishEditing();
+            return true;
+        }
+        if ((k->modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier && (k->key() == Qt::Key_B || k->key() == Qt::Key_I)) {
+            const bool b = k->key() == Qt::Key_B;
+            styleText([b](Item &i) { (b ? i.bold : i.italic) ^= true; });
             return true;
         }
         if (m_editCell >= 0 && (k->key() == Qt::Key_Tab || k->key() == Qt::Key_Backtab)) {
@@ -1975,13 +2458,46 @@ ItemPtr Canvas::typeTarget(int *page) const
 
 void Canvas::keyPressEvent(QKeyEvent *e)
 {
+    if (m_crop && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter))
+        return endCrop();
+    if (const int k = e->key(); hasSelection() && !m_crop && m_action == Action::None && k >= Qt::Key_Left && k <= Qt::Key_Down) {
+        const double step = e->modifiers() & Qt::ShiftModifier ? 10 : 1;
+        return nudge(QPointF(k == Qt::Key_Left ? -step : k == Qt::Key_Right ? step : 0, k == Qt::Key_Up ? -step : k == Qt::Key_Down ? step : 0));
+    }
     int page = 0;
     const ItemPtr it = typesText(e) ? typeTarget(&page) : nullptr;
     if (!it)
         return QWidget::keyPressEvent(e);
     editText(page, it->rect.center(), it);
     m_editor->insertPlainText(e->text());
-    emit selectionChanged(); // Leiste ausblenden
+}
+
+void Canvas::keyReleaseEvent(QKeyEvent *e)
+{
+    if (m_nudging && !e->isAutoRepeat()) {
+        m_nudging = false;
+        if (m_doc)
+            m_doc->endGesture();
+    }
+    QWidget::keyReleaseEvent(e);
+}
+
+void Canvas::focusOutEvent(QFocusEvent *e)
+{
+    if (std::exchange(m_nudging, false) && m_doc)
+        m_doc->endGesture();
+    QWidget::focusOutEvent(e);
+}
+
+// Pfeiltasten: ein Bildschirmpunkt, mit Umschalt zehn
+void Canvas::nudge(const QPointF &d)
+{
+    if (!m_nudging) {
+        m_nudging = true;
+        m_doc->beginGesture();
+    }
+    const QPointF pt = d * dpr() / m_scale;
+    modifySelection([pt](Item &i) { i = *transformed(i, QTransform::fromTranslate(pt.x(), pt.y())); });
 }
 
 // ================================================================ Textmarkierung
@@ -2392,6 +2908,7 @@ void Canvas::cancelAction()
     m_liveItem.reset();
     m_lasso.clear();
     m_changed.clear();
+    m_guideLines.clear();
     m_xf = {};
     clearLive();
     if (a == Action::Erase && m_doc)

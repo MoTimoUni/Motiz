@@ -2,6 +2,7 @@
 
 #include "Canvas.h"
 #include "Theme.h"
+#include "core/Language.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -130,13 +131,14 @@ void Keyboard::place()
 
 void Keyboard::build()
 {
-    static const QStringList pages[3] = {
-        {"1234567890", "qwertzuiopüß", "asdfghjklöä", "yxcvbnm,.-"},
+    const bool en = lang::english();
+    const QStringList pages[3] = {
+        en ? QStringList{"1234567890", "qwertyuiop-=", "asdfghjkl;'", "zxcvbnm,./"} : QStringList{"1234567890", "qwertzuiopüß", "asdfghjklöä", "yxcvbnm,.-"},
         {"1234567890", "!\"§$%&/()=?'", "@€*+#~<>|\\^", "[]{}:;_„“–…°"},
         {"1234567890", "+−×÷=≠≈≤≥±∞√", "αβγδελμπσφω", "ΔΣΩ∂∫→⇒↔²³·‰"},
     };
-    static const QString upper = "!\"§$%&/()=QWERTZUIOPÜ?ASDFGHJKLÖÄYXCVBNM;:_";
-    static const QString lower = "1234567890qwertzuiopüßasdfghjklöäyxcvbnm,.-";
+    const QString upper = en ? "!@#$%^&*()QWERTYUIOP_+ASDFGHJKL:\"ZXCVBNM<>?" : "!\"§$%&/()=QWERTZUIOPÜ?ASDFGHJKLÖÄYXCVBNM;:_";
+    const QString lower = pages[0].join(QString());
     m_keys.clear();
     const double w = std::min(width() - 16.0, 1180.0), x0 = (width() - w) / 2, u = w / 12, g = 5;
     const double rh = (QWidget::height() - 18) / 5.0;

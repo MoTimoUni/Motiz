@@ -61,7 +61,7 @@ public:
     const QByteArray &data() const { return m_data; }
     const QString &password() const { return m_password; }
     bool createdByUs() const { return m_createdByUs; }
-    bool touchedByUs() const { return m_touchedByUs; } // schon einmal von Notizblatt gespeichert
+    bool touchedByUs() const { return m_touchedByUs; } // schon einmal von Motiz gespeichert
     bool isSigned() const { return m_signed; }
 
     // Frischer Dokumentzustand mit allen Seiten dieser Datei
@@ -105,3 +105,8 @@ private:
 // Vorschaubild für PDF-Ausschnitte erzeugen (rechnet, gehört in einen Hintergrund-Thread)
 ItemPtr withClipPreview(const ItemPtr &item);
 QImage renderClip(const Item &item, double pxPerPt, int maxSide);
+
+// Zuschneiden von Bildern und PDF-Ausschnitten, in den eigenen (ungedrehten) Achsen des Objekts
+bool canCrop(const Item &item);
+QRectF uncropped(const Item &item);                    // so weit reicht das ganze Bild
+ItemPtr withCrop(const Item &item, const QRectF &rect); // zeigt nur noch rect, das Bild bleibt liegen; PDF-Vorschau danach erneuern

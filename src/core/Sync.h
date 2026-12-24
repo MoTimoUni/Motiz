@@ -57,11 +57,11 @@ SyncResult syncOnce(const QString &localRoot, SyncBackend &backend, const QStrin
 struct SyncConfig {
     enum Mode { Off, Folder, Rclone } mode = Off;
     QString folder;  // Mode Folder
-    QString remote;  // Mode Rclone, z. B. "notizblatt-pcloud:Applications/Notizblatt"
+    QString remote;  // Mode Rclone, z. B. "notizblatt-pcloud:Applications/Motiz"
     // Ohne Angabe dort, wo pCloud auch andere Programme ablegt. Nie die oberste Ebene: das würde die ganze Cloud abgleichen.
-    static QString defaultPath() { return QStringLiteral("Applications/Notizblatt"); }
-    static QString remoteFor(const QString &path); // Eingabe des Benutzers -> remote
-    static QString folderFor(const QString &picked, const QString &drive);
+    static QString defaultPath(const QString &name = QStringLiteral("Motiz")) { return "Applications/" + name; }
+    static QString remoteFor(const QString &path, const QString &name = QStringLiteral("Motiz")); // Eingabe des Benutzers -> remote
+    static QString folderFor(const QString &picked, const QString &drive, const QString &name = QStringLiteral("Motiz"));
     QString remotePath() const { return remote.section(u':', 1); }
     static SyncConfig load();
     void save() const;

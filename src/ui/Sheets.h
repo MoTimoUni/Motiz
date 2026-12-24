@@ -19,6 +19,8 @@ public:
     explicit PopupPanel(QWidget *window, const QString &title = {});
     void popup(QWidget *anchor, const QRect &part = {}); // part: Teil des Ankers, z. B. ein Stift
     void popupAt(const QPoint &windowPos);
+    // Möglichst neben diesem Bereich aufgehen, etwa dem Objekt, das man gerade ändert (Koordinaten von w)
+    void keepClear(const QWidget *w, const QRect &r);
     void setTitle(const QString &t);
     static void closeCurrent();
     static PopupPanel *current();
@@ -33,6 +35,7 @@ private:
     void open();
     void place();
     QPointer<QWidget> m_anchor;
+    QRect m_clear;
     QRect m_part, m_at;                   // Anker in Fensterkoordinaten, bis zum Rand seiner Leiste
     int m_side = 0;
     QWidget *m_content;

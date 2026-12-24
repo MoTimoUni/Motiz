@@ -1,6 +1,18 @@
 // Seltenere Abläufe: gedrehte Seiten, Tabellen umbauen, Passwort, Änderungen von außen, Sitzung, Abgleich.
 #include "uihelpers.h"
 
+#include <QDesktopServices>
+
+class Opener : public QObject { // fängt Links ab, statt den Browser zu öffnen
+    Q_OBJECT
+public:
+    explicit Opener(QStringList *to) : m_to(to) {}
+public slots:
+    void open(const QUrl &u) { *m_to << u.toString(); }
+private:
+    QStringList *m_to;
+};
+
 class TestUiMore : public QObject {
     Q_OBJECT
 private slots:
@@ -114,16 +126,44 @@ private slots:
         QVERIFY(u.w->closeAll());
         QVERIFY(!QFileInfo::exists(p));
     }
+    void coffee()
+    {
+        // Überall derselbe Knopf, und er öffnet nur die Seite im Browser
+        QStringList opened;
+        const auto press = [&](QWidget *in) {
+            for (auto *b : in->findChildren<TextButton *>("btn-coffee"))
+                if (b->isVisible())
+                    return QTest::mouseClick(b, Qt::LeftButton), true;
+            return false;
+        };
+        Opener catcher(&opened);
+        QDesktopServices::setUrlHandler("https", &catcher, "open");
+        Ui u;
+        QVERIFY(press(u.w->findChild<QWidget *>("start")));
+        QCOMPARE(opened, QStringList{"https://ko-fi.com/motimo"});
+        u.w->resize(700, 1000); // Hochformat: nur das Symbol
+        QTest::qWait(50);
+        QVERIFY(press(u.w->findChild<QWidget *>("start")));
+        QCOMPARE(opened.size(), 2);
+        // Der Quelltext gehört zur Lizenz, der Weg dorthin steht in der Hilfe
+        u.w->openSettings(Settings::Help);
+        auto *source = u.w->findChild<TextButton *>("btn-source");
+        QVERIFY(source);
+        u.shot("hilfe", source->parentWidget());
+        source->click();
+        QCOMPARE(opened.last(), QString("https://github.com/MoTimoUni/Motiz"));
+        QDesktopServices::unsetUrlHandler("https");
+    }
     void cloudFolderDefault()
     {
-        // Ohne Angabe Applications/Notizblatt, nie die oberste Ebene: sonst käme die ganze pCloud auf das Gerät
-        const QString def = "notizblatt-pcloud:Applications/Notizblatt";
+        // Ohne Angabe Applications/Motiz, nie die oberste Ebene: sonst käme die ganze pCloud auf das Gerät
+        const QString def = "notizblatt-pcloud:Applications/Motiz";
         for (const char *t : {"", "  ", "/", "//", ".", "..", "../..", " / ", "Applications", "/Applications/"})
             QCOMPARE(SyncConfig::remoteFor(t), def);
         QCOMPARE(SyncConfig::remoteFor("/Uni/Notizen/ "), QString("notizblatt-pcloud:Uni/Notizen"));
-        QCOMPARE(SyncConfig::folderFor({}, "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
-        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
-        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/Applications", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Notizblatt"));
+        QCOMPARE(SyncConfig::folderFor({}, "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Motiz"));
+        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Motiz"));
+        QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/Applications", "/w/pCloudDrive"), QString("/w/pCloudDrive/Applications/Motiz"));
         QCOMPARE(SyncConfig::folderFor("/w/pCloudDrive/Uni", "/w/pCloudDrive"), QString("/w/pCloudDrive/Uni"));
         Ui u;
         QCOMPARE(SyncConfig::load().remote, def);
@@ -155,7 +195,7 @@ private slots:
             StartPage *s = u.w->m_start;
             QCOMPARE(s->targetFolder(), paths::library());
             s->setTab(2);
-            QCOMPARE(s->targetFolder(), drive + "/Applications/Notizblatt");
+            QCOMPARE(s->targetFolder(), drive + "/Applications/Motiz");
             SyncConfig c;
             c.mode = SyncConfig::Rclone;
             c.save();
@@ -209,7 +249,7 @@ private slots:
         Ui u;
         SyncConfig c;
         c.mode = SyncConfig::Rclone;
-        c.remote = "notizblatt-pcloud:Notizblatt";
+        c.remote = "notizblatt-pcloud:Motiz";
         c.save();
         SyncService *s = u.w->findChild<SyncService *>();
         QVERIFY(s);
@@ -235,7 +275,7 @@ private slots:
     void syncWithCloudFolder()
     {
         Ui u;
-        const QString cloud = u.dir.path() + "/pCloudDrive/Notizblatt";
+        const QString cloud = u.dir.path() + "/pCloudDrive/Motiz";
         QDir().mkpath(u.dir.path() + "/pCloudDrive"); // Laufwerk ist eingehängt, der Unterordner entsteht von selbst
         SyncConfig c;
         c.mode = SyncConfig::Folder;
@@ -302,6 +342,315 @@ private slots:
         QCOMPARE((with ? with : none)->info(0).items.size(), 1);
         QVERIFY2(!none, "Datei wurde ungeschützt gespeichert");
     }
+    // ---------------------------------------------------------------- Einfügen
+    static QByteArray picture(int w = 400, int h = 200, const char *format = "PNG", bool alpha = false)
+    {
+        // Vier Farbfelder: links oben rot, rechts oben grün, links unten blau, rechts unten gelb
+        QImage img(w, h, alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+        const QColor q[] = {QColor(200, 40, 40), QColor(40, 160, 60), QColor(40, 70, 200), QColor(240, 200, 40)};
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                img.setPixelColor(x, y, q[(y >= h / 2) * 2 + (x >= w / 2)]);
+        if (alpha)
+            for (int y = 0; y < h / 8; ++y)
+                for (int x = 0; x < w; ++x)
+                    img.setPixelColor(x, y, Qt::transparent);
+        QByteArray d;
+        QBuffer b(&d);
+        b.open(QIODevice::WriteOnly);
+        img.save(&b, format, 95);
+        return d;
+    }
+    static QString store(const Ui &u, const QString &name, const QByteArray &d)
+    {
+        QFile f(u.dir.path() + "/" + name);
+        return f.open(QIODevice::WriteOnly) && f.write(d) == d.size() ? f.fileName() : QString();
+    }
+    static bool alike(const QColor &a, const QColor &b) { return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) < 45; }
+    static QPointF side(const Item &it, double x, double y) { return it.boxTransform().map(QPointF(it.rect.x() + x * it.rect.width(), it.rect.y() + y * it.rect.height())); }
+    void cropImage_data()
+    {
+        QTest::addColumn<double>("angle");
+        QTest::addColumn<QByteArray>("data");
+        QTest::newRow("png") << 0.0 << picture();
+        QTest::newRow("jpg gedreht") << 30.0 << picture(1200, 600, "JPG");
+        QTest::newRow("durchsichtig") << -90.0 << picture(400, 200, "PNG", true);
+    }
+    void cropImage()
+    {
+        QFETCH(double, angle);
+        QFETCH(QByteArray, data);
+        Ui u;
+        u.note(Template::Blank);
+        QVERIFY(u.c()->insertImage(data));
+        u.c()->modifySelection([&](Item &i) { i.angle = angle; });
+        const ItemPtr whole = u.last();
+        const QImage before = paintPage(u.d()->page(0), 2);
+        const auto at = [](const QImage &i, QPointF p) { return i.pixelColor((p * 2).toPoint()); };
+        QVERIFY(u.find("sel-crop") && u.find("sel-crop")->isVisible() && !u.find("sel-cropdone")->isVisible());
+        QTest::mouseClick(u.find("sel-crop"), Qt::LeftButton);
+        QVERIFY(u.c()->isCropping());
+        QVERIFY(!u.find("sel-crop")->isVisible() && u.find("sel-cropdone")->isVisible() && u.find("sel-cropall")->isVisible() && !u.find("sel-trash")->isVisible());
+        // Linken Rand um ein Viertel hinein, dann die rechte untere Ecke
+        u.drag(side(*whole, 0, 0.5), side(*whole, 0.25, 0.5));
+        QCOMPARE(u.items(), 1);
+        QVERIFY2(std::abs(u.last()->crop.left() - 0.25) < 0.02 && u.last()->crop.right() == 1 && u.last()->crop.height() == 1, qPrintable(QString::number(u.last()->crop.left())));
+        u.drag(side(*u.last(), 1, 1), side(*whole, 0.9, 0.75));
+        const Item cut = *u.last();
+        QVERIFY(std::abs(cut.crop.right() - 0.9) < 0.02 && std::abs(cut.crop.bottom() - 0.75) < 0.03 && cut.crop.top() == 0);
+        QVERIFY(u.c()->isCropping());
+        u.shot("zuschneiden" + QString::number(int(angle)));
+        // Nichts rutscht: Innen ist jeder Punkt wie vorher, außen ist Papier
+        const auto same = [&](const QImage &now) {
+            for (const QPointF &q : {QPointF(0.35, 0.3), QPointF(0.6, 0.3), QPointF(0.35, 0.65), QPointF(0.8, 0.65)})
+                if (!alike(at(now, side(*whole, q.x(), q.y())), at(before, side(*whole, q.x(), q.y()))))
+                    return false;
+            for (const QPointF &q : {QPointF(0.1, 0.3), QPointF(0.1, 0.65), QPointF(0.95, 0.3), QPointF(0.6, 0.9)})
+                if (!alike(at(now, side(*whole, q.x(), q.y())), Qt::white))
+                    return false;
+            return true;
+        };
+        QVERIFY(same(paintPage(u.d()->page(0), 2)));
+        // Über das Bild hinaus geht es nicht, und der Ausschnitt lässt sich verschieben
+        u.drag(side(cut, 0, 0.5), side(cut, -0.9, 0.5));
+        QVERIFY(u.last()->crop.left() == 0);
+        u.w->trigger("undo");
+        QVERIFY(u.c()->isCropping() && u.c()->hasSelection());
+        QCOMPARE(u.last()->crop, cut.crop);
+        u.drag(side(cut, 0.5, 0.5), side(cut, 0.5, 0.6));
+        QVERIFY(std::abs(u.last()->crop.height() - cut.crop.height()) < 1e-6 && u.last()->crop.top() > 0.05);
+        u.w->trigger("undo");
+        // Antippen des Bildes bleibt beim Zuschneiden, Enter beendet es
+        u.click(side(cut, 0.5, 0.5));
+        QVERIFY(u.c()->isCropping());
+        QTest::keyClick(u.c(), Qt::Key_Return);
+        QVERIFY(!u.c()->isCropping() && u.c()->hasSelection());
+        QVERIFY(u.find("sel-crop")->isVisible() && !u.find("sel-cropdone")->isVisible());
+        // In der PDF sieht es gleich aus, das Original ist noch ganz da
+        const auto back = PdfSource::open(writePdf(u.d()->state(), {}));
+        QVERIFY(back);
+        const DocState st = PdfSource::stateFor(back);
+        QCOMPARE(st.pages[0]->items.size(), 1);
+        const Item &r = *st.pages[0]->items[0];
+        QVERIFY(QLineF(r.crop.topLeft(), cut.crop.topLeft()).length() + QLineF(r.crop.bottomRight(), cut.crop.bottomRight()).length() < 1e-6);
+        QCOMPARE(r.image.size(), whole->image.size());
+        QVERIFY(same(paintPage(*st.pages[0], 2)));
+        // Geflattet zeichnet ihn MuPDF: Der Ausschnitt muss auch in anderen Programmen stimmen
+        WriteOptions o;
+        o.flattenAll = true;
+        const auto flat = PdfSource::open(writePdf(u.d()->state(), o));
+        QVERIFY(flat);
+        QVERIFY(same(paintPage(*PdfSource::stateFor(flat).pages[0], 2)));
+        // Ganzes Bild zurückholen
+        u.c()->startCrop();
+        QTest::mouseClick(u.find("sel-cropall"), Qt::LeftButton);
+        QCOMPARE(u.last()->crop, QRectF(0, 0, 1, 1));
+        QVERIFY(QLineF(u.last()->rect.topLeft(), whole->rect.topLeft()).length() < 0.05 && QLineF(u.last()->rect.bottomRight(), whole->rect.bottomRight()).length() < 0.05);
+        QTest::mouseClick(u.find("sel-cropdone"), Qt::LeftButton);
+        QVERIFY(!u.c()->isCropping());
+    }
+    // Auch mit Finger und Stift, und danebentippen beendet es
+    void cropByTouch()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        QVERIFY(u.c()->insertImage(picture()));
+        const ItemPtr whole = u.last();
+        u.c()->startCrop();
+        u.draw({side(*whole, 1, 0.5), side(*whole, 0.5, 0.5)});
+        QVERIFY(std::abs(u.last()->crop.width() - 0.5) < 0.03);
+        waitPenIdle();
+        QTest::qWait(700);
+        const auto pos = [&](QPointF p) { return u.c()->mapTo(u.w.get(), u.at(p).toPoint()); };
+        u.touchDrag(pos(side(*u.last(), 0.5, 1)), pos(side(*whole, 0.25, 0.5)));
+        QVERIFY2(std::abs(u.last()->crop.height() - 0.5) < 0.1, qPrintable(QString::number(u.last()->crop.height())));
+        QVERIFY(u.c()->isCropping());
+        u.click({40, 40});
+        QVERIFY(!u.c()->isCropping() && !u.c()->hasSelection());
+        // Anderes Werkzeug: Es bleibt nichts hängen
+        u.c()->select(0, {u.last()});
+        u.c()->startCrop();
+        u.t()->setTool(Tool::Pen);
+        QVERIFY(!u.c()->isCropping() && !u.c()->hasSelection());
+        u.c()->select(0, {u.last()});
+        u.c()->startCrop();
+        u.c()->deleteSelection();
+        QVERIFY(!u.c()->isCropping());
+        QCOMPARE(u.items(), 0);
+    }
+    void cropPdfObject()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        const auto src = PdfSource::open(foreignPdf(2));
+        QVERIFY(src);
+        u.c()->insertPdfObjects(src, {1});
+        const ItemPtr whole = u.last();
+        const QImage before = paintPage(u.d()->page(0), 2);
+        u.c()->startCrop();
+        QVERIFY(u.c()->isCropping());
+        u.drag(side(*whole, 0.5, 1), side(*whole, 0.5, 0.4));
+        u.drag(side(*u.last(), 0.5, 0), side(*whole, 0.5, 0.1));
+        const Item cut = *u.last();
+        QVERIFY(cut.rect.height() < whole->rect.height() * 0.35);
+        u.shot("zuschneiden-pdf");
+        const auto same = [&](const QImage &now, double most) {
+            const QRect in = QRectF(cut.rect.topLeft() * 2, cut.rect.size() * 2).toRect().adjusted(6, 6, -6, -6);
+            return imageDiff(now.copy(in), before.copy(in)) < most;
+        };
+        QVERIFY(same(paintPage(u.d()->page(0), 2), 2));
+        u.c()->endCrop();
+        const auto back = PdfSource::open(writePdf(u.d()->state(), {}));
+        QVERIFY(back);
+        const DocState st = PdfSource::stateFor(back);
+        QVERIFY(same(paintPage(*st.pages[0], 2), 2));
+        // Auch nach dem Speichern und Öffnen lässt sich der Rest zurückholen
+        const ItemPtr r = withCrop(*st.pages[0]->items[0], uncropped(*st.pages[0]->items[0]));
+        QVERIFY(QLineF(r->rect.topLeft(), whole->rect.topLeft()).length() < 0.1 && QLineF(r->rect.bottomRight(), whole->rect.bottomRight()).length() < 0.1);
+    }
+    void dropAt(Ui &u, const QStringList &files, const QPoint &pos)
+    {
+        QMimeData m;
+        QList<QUrl> l;
+        for (const QString &f : files)
+            l << QUrl::fromLocalFile(f);
+        m.setUrls(l);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        QDragEnterEvent in(QPointF(pos), Qt::CopyAction, &m, Qt::LeftButton, Qt::NoModifier);
+#else
+        QDragEnterEvent in(pos, Qt::CopyAction, &m, Qt::LeftButton, Qt::NoModifier);
+#endif
+        QApplication::sendEvent(u.w.get(), &in);
+        QVERIFY(in.isAccepted());
+        QDropEvent e(pos, Qt::CopyAction, &m, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(u.w.get(), &e);
+        QTest::qWait(20);
+    }
+    void dropImages()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        const auto pos = [&](QPointF p) { return u.c()->mapTo(u.w.get(), u.at(p).toPoint()); };
+        const QString a = store(u, "a.png", picture(200, 100)), b = store(u, "b.jpg", picture(300, 300, "JPG")), c = store(u, "c.png", picture(100, 400));
+        dropAt(u, {a}, pos({200, 250}));
+        QCOMPARE(u.items(), 1);
+        QVERIFY2(QLineF(u.last()->rect.center(), {200, 250}).length() < 2, qPrintable(QString::number(u.last()->rect.center().x())));
+        // Am Rand losgelassen bleibt es auf der Seite
+        dropAt(u, {a}, pos({3, 3}));
+        QVERIFY(u.d()->page(0).rect().contains(u.last()->rect));
+        // Mehrere: nebeneinander, keins verdeckt das andere, ein Schritt zurück nimmt alle weg
+        dropAt(u, {a, b, c}, pos({300, 400}));
+        QCOMPARE(u.items(), 5);
+        QCOMPARE(u.c()->selection().size(), 3);
+        for (int i = 2; i < 5; ++i) {
+            QVERIFY(u.d()->page(0).rect().contains(u.d()->page(0).items[i]->rect));
+            for (int k = i + 1; k < 5; ++k)
+                QVERIFY(!u.d()->page(0).items[i]->rect.intersects(u.d()->page(0).items[k]->rect));
+        }
+        u.shot("bilder");
+        u.w->trigger("undo");
+        QCOMPARE(u.items(), 2);
+        // Ganz nah dran und viele auf einmal: Alle bleiben brauchbar groß und auf der Seite
+        u.c()->setZoomPercent(500);
+        dropAt(u, QStringList(30, a), u.mid(u.c()));
+        QCOMPARE(u.items(), 32);
+        for (int i = 2; i < 32; ++i) {
+            const QRectF r = u.d()->page(0).items[i]->rect;
+            QVERIFY2(r.width() > 40 && u.d()->page(0).rect().adjusted(-0.1, -0.1, 0.1, 0.1).contains(r), qPrintable(QString::number(r.width())));
+        }
+        u.w->trigger("undo");
+        u.c()->fitWidth();
+        // Kein Bild: Meldung statt leerer Rahmen
+        dropAt(u, {store(u, "x.docx", "kein Bild")}, pos({200, 250}));
+        QCOMPARE(u.items(), 2);
+    }
+    void pasteFiles()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        auto *m = new QMimeData;
+        m->setUrls({QUrl::fromLocalFile(store(u, "a.png", picture())), QUrl::fromLocalFile(store(u, "b.png", picture()))});
+        QApplication::clipboard()->setMimeData(m);
+        u.c()->paste();
+        QCOMPARE(u.items(), 2);
+        for (const ItemPtr &it : u.d()->page(0).items)
+            QCOMPARE(it->type, ItemType::Image); // vorher kam der Pfad als Text an
+        // Text bleibt Text
+        QApplication::clipboard()->setText("Hallo");
+        u.c()->paste();
+        QCOMPARE(u.last()->type, ItemType::Text);
+    }
+    void dropPdfAsks()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        const auto pos = [&](QPointF p) { return u.c()->mapTo(u.w.get(), u.at(p).toPoint()); };
+        const QString f = store(u, "folien.pdf", foreignPdf(5));
+        const auto menu = [&](const char *row) {
+            Menu *m = qobject_cast<Menu *>(PopupPanel::current());
+            TouchButton *b = m ? m->row(QString::fromUtf8(row)) : nullptr;
+            if (b)
+                QTest::mouseClick(b, Qt::LeftButton);
+            return b != nullptr;
+        };
+        const auto picker = [&] { return qobject_cast<PagePicker *>(Sheet::active()); };
+        // Als Bild auf die Seite: zwei aussuchen
+        dropAt(u, {f}, pos({300, 300}));
+        u.shot("pdf-frage");
+        QVERIFY(menu("Als Bild auf die Seite"));
+        QTRY_VERIFY(picker());
+        QCOMPARE(picker()->chosen(), QVector<int>());
+        QVERIFY(!picker()->findChild<QWidget *>("sheet-ok")->isEnabled());
+        QTest::qWait(30);
+        for (int p : {3, 1, 2, 2})
+            QTest::mouseClick(picker()->list()->viewport(), Qt::LeftButton, {}, picker()->cardRect(p).center());
+        QCOMPARE(picker()->chosen(), (QVector<int>{1, 3}));
+        QCOMPARE(picker()->findChild<QLineEdit *>()->text(), QString("2, 4"));
+        u.shot("seiten-aussuchen");
+        QTest::mouseClick(picker()->findChild<QWidget *>("sheet-ok"), Qt::LeftButton);
+        QCOMPARE(u.items(), 2);
+        QCOMPARE(u.last()->type, ItemType::PdfClip);
+        QCOMPARE(u.last()->clipPage, 3);
+        QVERIFY(!u.d()->page(0).items[0]->rect.intersects(u.d()->page(0).items[1]->rect));
+        // Seiten einfügen: eintippen
+        dropAt(u, {f}, pos({300, 300}));
+        QVERIFY(menu("Seiten einfügen"));
+        QTRY_VERIFY(picker());
+        QTest::keyClicks(picker()->findChild<QLineEdit *>(), "4-5, 1");
+        QCOMPARE(picker()->chosen(), (QVector<int>{0, 3, 4}));
+        QTest::keyClick(picker()->findChild<QLineEdit *>(), Qt::Key_Return);
+        QCOMPARE(u.d()->pageCount(), 4);
+        QCOMPARE(u.d()->page(1).srcPage, 0);
+        QCOMPARE(u.d()->page(2).srcPage, 3);
+        QCOMPARE(u.d()->page(0).items.size(), 2);
+        // Abbrechen ändert nichts
+        const QPoint mid = u.mid(u.c()); // inzwischen ist eine andere Seite zu sehen
+        dropAt(u, {f}, mid);
+        QVERIFY(menu("Seiten einfügen"));
+        QTRY_VERIFY(picker());
+        QTest::mouseClick(picker()->findChild<QWidget *>("sheet-other"), Qt::LeftButton);
+        QCOMPARE(u.d()->pageCount(), 4);
+        // Öffnen, und auf die Kopfzeile gezogen ohne Rückfrage
+        dropAt(u, {f}, mid);
+        QVERIFY(menu("Öffnen"));
+        QTRY_COMPARE(u.w->documentCount(), 2);
+        dropAt(u, {store(u, "zwei.pdf", foreignPdf(1))}, QPoint(u.w->width() / 2, 6));
+        QTRY_COMPARE(u.w->documentCount(), 3);
+        // Auf der Startseite genauso
+        u.w->showStart();
+        dropAt(u, {store(u, "drei.pdf", foreignPdf(1))}, u.w->rect().center());
+        QTRY_COMPARE(u.w->documentCount(), 4);
+    }
+    void pageRanges()
+    {
+        QCOMPARE(PagePicker::parse("1-3, 8", 10), (QVector<int>{0, 1, 2, 7}));
+        QCOMPARE(PagePicker::parse(QStringLiteral("5 \u2013 3;12 0 2"), 10), (QVector<int>{1, 2, 3, 4}));
+        QCOMPARE(PagePicker::parse("abc", 10), QVector<int>());
+        QCOMPARE(PagePicker::parse("4-", 10), QVector<int>{3});
+        QCOMPARE(PagePicker::parse("99999999999-1", 3), (QVector<int>{0, 1, 2}));
+        QCOMPARE(PagePicker::text({0, 1, 2, 7, 9, 10}), QString("1-3, 8, 10-11"));
+        QCOMPARE(PagePicker::text({}), QString());
+    }
     void reorderInsertExport()
     {
         Ui u;
@@ -322,6 +671,9 @@ private slots:
         f.write(foreignPdf(2, 90));
         f.close();
         u.w->insertPdfPages(other, 2);
+        QTRY_VERIFY(u.find<PagePicker>(""));
+        QTest::mouseClick(u.find("pages-all"), Qt::LeftButton);
+        QTest::mouseClick(Sheet::active()->findChild<QWidget *>("sheet-ok"), Qt::LeftButton);
         QTRY_COMPARE(u.d()->pageCount(), 6);
         QCOMPARE(u.d()->page(2).srcPage, 0);
         u.draw({{100, 100}, {200, 120}}, u.c()->currentPage());

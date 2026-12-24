@@ -6,6 +6,7 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDesktopServices>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
@@ -459,6 +460,14 @@ void IconButton::setDot(const QColor &c)
     update();
 }
 
+void IconButton::setGlyph(const QString &t)
+{
+    if (m_glyph == t)
+        return;
+    m_glyph = t;
+    update();
+}
+
 QSize IconButton::sizeHint() const
 {
     if (!m_caption)
@@ -497,6 +506,10 @@ void IconButton::paintEvent(QPaintEvent *)
         p.setPen(QPen(theme::mix(m_dot, c.text, 0.25), 1));
         p.setBrush(m_dot);
         p.drawEllipse(at, m_ic * 0.44, m_ic * 0.44);
+    } else if (!m_glyph.isEmpty()) {
+        p.setFont(theme::font(18, 650));
+        p.setPen(fg);
+        p.drawText(QRectF(r.x(), at.y() - 14, r.width(), 28), Qt::AlignCenter, m_glyph);
     } else {
         theme::icon(p, m_icon, at, m_ic, fg);
     }
@@ -531,10 +544,11 @@ void TextButton::paintEvent(QPaintEvent *)
     if (!isEnabled())
         p.setOpacity(0.4);
     const bool sel = m_on || isChecked();
-    QColor bg = sel ? c.soft : m_kind == Primary ? c.accent : m_kind == Danger ? c.danger : m_kind == Tonal ? c.field : QColor(0, 0, 0, 0);
-    const QColor fg = sel ? c.accent : m_kind == Primary ? c.onAccent : m_kind == Danger ? c.panel : c.text;
+    QColor bg = sel ? c.soft : m_kind == Primary ? c.accent : m_kind == Danger ? c.danger : m_kind == Tonal ? c.field
+                 : m_kind == Warm ? theme::mix(c.panel, c.danger, 0.12) : QColor(0, 0, 0, 0);
+    const QColor fg = sel ? c.accent : m_kind == Primary ? c.onAccent : m_kind == Danger ? c.panel : m_kind == Warm ? c.danger : c.text;
     if (isDown())
-        bg = m_kind == Primary || m_kind == Danger ? theme::mix(bg, c.text, 0.2) : c.pressed;
+        bg = m_kind == Primary || m_kind == Danger || m_kind == Warm ? theme::mix(bg, c.text, 0.2) : c.pressed;
     p.setPen(Qt::NoPen);
     p.setBrush(bg);
     p.drawRoundedRect(QRectF(rect()), 15, 15);
@@ -544,9 +558,17 @@ void TextButton::paintEvent(QPaintEvent *)
     const int tw = p.fontMetrics().horizontalAdvance(t);
     const double x = m_left ? 14 : text().isEmpty() ? (width() - 20) / 2.0 : (width() - tw - ic) / 2.0;
     if (ic)
-        theme::icon(p, m_icon, {x + 10, height() / 2.0}, 20, sel || (m_kind != Primary && m_kind != Danger) ? c.accent : fg);
+        theme::icon(p, m_icon, {x + 10, height() / 2.0}, 20, sel || m_kind == Tonal || m_kind == Plain ? c.accent : fg);
     p.setPen(fg);
     p.drawText(QRectF(x + ic, 0, tw + 4, height()), Qt::AlignLeft | Qt::AlignVCenter, t);
+}
+
+TextButton *coffeeButton()
+{
+    auto *b = new TextButton("Gift me a coffee", TextButton::Warm, "coffee");
+    b->setToolTip(TextButton::tr("Freiwillig. Öffnet Ko-fi im Browser."));
+    QObject::connect(b, &QAbstractButton::clicked, b, [] { QDesktopServices::openUrl(QUrl("https://ko-fi.com/motimo")); });
+    return b;
 }
 
 Tile::Tile(const QString &text, const QSize &size, Art art, QWidget *parent) : TouchButton(parent), m_size(size), m_art(std::move(art))

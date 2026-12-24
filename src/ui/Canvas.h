@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <optional>
 #include <tuple>
 
 class QTextEdit;
@@ -67,14 +68,41 @@ public:
     void raiseSelection(bool front);
     // Eigenschaften der ausgewählten Objekte ändern
     void modifySelection(const std::function<void(Item &)> &f);
-    // Neues Objekt mittig in die sichtbare Fläche legen und auswählen
-    void placeItem(Item item, QSizeF size);
-    bool insertImage(const QByteArray &data);
+    // Neue Objekte ablegen und auswählen: ohne at mittig in die sichtbare Fläche, sonst um diese Stelle
+    // (Widget-Koordinaten). Mehrere liegen nebeneinander, alle bleiben auf der Seite.
+    struct Placed {
+        Item item;
+        QSizeF size;
+    };
+    void placeItems(const QVector<Placed> &things, std::optional<QPointF> at = {});
+    void placeItem(const Item &item, QSizeF size) { placeItems({{item, size}}); }
+    bool insertImage(const QByteArray &data) { return insertImages({data}) == 1; }
+    int insertImages(const QList<QByteArray> &data, std::optional<QPointF> at = {}); // wie viele es wurden
     Q_INVOKABLE void editSelected();      // Text bzw. erste Zelle der Auswahl bearbeiten
-    void insertPdfObject(const std::shared_ptr<PdfSource> &src, int page);
+    void insertPdfObjects(const std::shared_ptr<PdfSource> &src, const QVector<int> &pages, std::optional<QPointF> at = {});
+    int pageUnder(const QPointF &pos) const;  // Seite an dieser Stelle des Widgets, sonst die nächste
+
+    // --- Text der Auswahl gestalten, auch während man ihn tippt
+    bool hasTextStyle() const;            // etwas mit Text ausgewählt oder ein Textfeld offen
+    Item textStyle() const;               // Aussehen des ersten Texts, fontSize so groß, wie er gerade erscheint
+    void setTextSize(double pt);          // passt der Text nicht mehr in seine Form, wächst sie mit
+    void stepTextSize(int dir);
+    void styleText(const std::function<void(Item &)> &f);
+
+    bool canFillWidth() const;            // einzelnes Bild oder PDF-Ausschnitt
+    void fillPageWidth();
+
+    // --- Zuschneiden: Griffe ziehen die Ränder, das ganze Bild scheint blass durch
+    bool canCropSelection() const;
+    bool isCropping() const { return m_crop; }
+    void startCrop();
+    void endCrop();
+    void resetCrop();                     // wieder das ganze Bild zeigen
     void finishEditing();                 // offenes Textfeld übernehmen
     void storeEditing();                  // Getipptes übernehmen, das Textfeld bleibt offen
     bool isEditing() const { return m_editor; }
+    QRect editorRect() const;             // Eingabefeld, in Widget-Koordinaten
+    bool cursorLow() const;               // Schreibmarke in der unteren Hälfte der Ansicht
     bool isDrawing() const { return m_action != Action::None; }
 
     // --- Suche
@@ -94,6 +122,7 @@ signals:
     void contextMenuRequested(const QPoint &pos);  // Rechtsklick oder langes Drücken
     void textCopied(const QString &text);
     void message(const QString &text);
+    void filesPasted(const QStringList &files);
     void fingerOnlyScrolls();             // mit dem Schreibstift gewischt, ohne dass je ein Stift da war
 
 protected:
@@ -108,6 +137,8 @@ protected:
     void wheelEvent(QWheelEvent *e) override;
     void leaveEvent(QEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    void keyReleaseEvent(QKeyEvent *e) override;
+    void focusOutEvent(QFocusEvent *e) override;
     bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
@@ -203,7 +234,17 @@ private:
     Grab grabAt(const QPointF &dev, Src src) const;    // was der Zeiger hier an der Auswahl anfasst
     bool grabSelection(const Input &in);               // Griff oder Fläche der Auswahl getroffen: anfassen
     Qt::CursorShape grabCursor(const Grab &g) const;
+    void paintCrop(QPainter &p, int page);
+    void updateCrop(const QPointF &from, const QPointF &to);
     void beginTransform(const Input &in, Action a, int handle);
+    struct Guide {
+        double at;                                     // Lage auf der Seite
+        QRectF of;                                     // woran sie sich ausrichtet
+    };
+    void findGuides();                                 // Kanten und Mitten von Seite und übrigen Kästen
+    double toGuide(const QVector<Guide> &g, std::initializer_list<double> edges) const; // Weg zur nächsten, 0 = keine in der Nähe
+    void showGuides(const QRectF &box);
+    void nudge(const QPointF &d);
     void updateTransform(const Input &in);
     void endTransform(const Input &in);
     void lift(bool on);
@@ -217,6 +258,10 @@ private:
     void editText(int page, const QPointF &pt, const ItemPtr &existing);
     void editCell(int page, const ItemPtr &table, int cell);
     void placeEditor();
+    void closeEditor();
+    void restyle(const std::function<ItemPtr(const ItemPtr &)> &f);  // Auswahl oder offenes Textfeld
+    void resizeText(const std::function<double(double)> &f);
+    void showItem(int page, const ItemPtr &old, const ItemPtr &now); // ein Objekt ersetzen, auch in der Auswahl
 
     // --- Textmarkierung
     void updateTextMark(const QPointF &pt);
@@ -271,6 +316,12 @@ private:
     QImage m_selImage;
     QRectF m_selImageRect;
     QPolygonF m_lasso;              // Gerätepixel
+    QVector<Guide> m_guidesX, m_guidesY;
+    QVector<QLineF> m_guideLines;   // gerade eingerastet, Seitenkoordinaten
+    QRectF m_guideBox;              // Auswahl vor dem Ziehen
+    bool m_nudging = false;         // Pfeiltaste gedrückt: ein gemeinsamer Undo-Schritt
+    bool m_crop = false;            // Auswahl wird gerade zugeschnitten
+    QImage m_cropImage;             // dabei das ganze Bild
     mutable PagePtr m_shownCache, m_shownOf;
 
     // Textmarkierung
@@ -318,6 +369,9 @@ private:
     ItemPtr m_editItem;
     int m_editCell = -1;
     Item m_editStyle;
+    bool m_restyled = false;        // Aussehen geändert, der Text vielleicht nicht
+    double m_editWidth = 0;         // Breite vor dem Ändern der Schriftgröße
+    QVector<QPair<ItemPtr, ItemPtr>> m_sized; // Ergebnis und Ausgang: Wird die Schrift wieder kleiner, schrumpft auch der Kasten zurück
 
     // Suche
     QHash<quint64, QVector<QRectF>> m_hits;

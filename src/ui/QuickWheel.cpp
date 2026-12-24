@@ -2,6 +2,7 @@
 
 #include "Sheets.h"
 #include "Theme.h"
+#include "core/Language.h"
 
 #include <QContextMenuEvent>
 #include <QMouseEvent>
@@ -380,7 +381,7 @@ void QuickWheel::chooseAction(int slot, const QPoint &g)
 {
     QVector<MenuItem> l;
     for (const ActionInfo &a : available()) {
-        MenuItem m{a.icon, a.label, [this, slot, id = a.id] {
+        MenuItem m{a.icon, lang::t(a.label), [this, slot, id = a.id] {
                        m_slots[slot] = id;
                        QSettings().setValue("wheel/slots", m_slots);
                        update();

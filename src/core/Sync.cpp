@@ -1,7 +1,9 @@
 #include "Sync.h"
 
 #include "Document.h"
+#include "Language.h"
 #include "Platform.h"
+#include "TakeOver.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -19,6 +21,7 @@
 #include <qt_windows.h>
 #endif
 
+// Der Name bleibt: Andere Geräte erkennen den Ordner daran
 static const QString kMarker = QStringLiteral(".notizblatt-abgleich");
 static const QString kTrash = QStringLiteral("Papierkorb");
 static const QString kTmp = QStringLiteral(".nbtmp-");
@@ -76,13 +79,13 @@ static bool copyAtomic(const QString &from, const QString &to, QString *err)
         return false;
     }
     if (QFileInfo(tmp).size() != QFileInfo(from).size()) {
-        *err = QStringLiteral("%1: unvollständig kopiert").arg(t.fileName());
+        *err = lang::t("%1: unvollständig kopiert").arg(t.fileName());
         QFile::remove(tmp);
         return false;
     }
     // QFile::rename überschreibt nicht
     if (!sys::replaceFile(tmp, to)) {
-        *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
+        *err = lang::t("%1: konnte nicht ersetzt werden").arg(t.fileName());
         QFile::remove(tmp);
         return false;
     }
@@ -108,7 +111,7 @@ public:
             // Der Elternordner muss da sein, sonst ist pCloud Drive nicht eingehängt
             initialized = false;
             if (!QFileInfo(QFileInfo(root).path()).isDir()) {
-                *err = QStringLiteral("pCloud Drive ist nicht erreichbar.");
+                *err = lang::t("pCloud Drive ist nicht erreichbar.");
                 return false;
             }
             return true;
@@ -120,10 +123,10 @@ public:
     bool init(QString *err) override
     {
         if (!QDir().mkpath(root)) {
-            *err = QStringLiteral("Ordner kann nicht angelegt werden: ") + root;
+            *err = lang::t("Ordner kann nicht angelegt werden: %1").arg(root);
             return false;
         }
-        return paths::writeAtomically(root + "/" + kMarker, "Notizblatt gleicht diesen Ordner ab.\n", err);
+        return paths::writeAtomically(root + "/" + kMarker, "Motiz gleicht diesen Ordner ab.\n", err);
     }
     bool get(const QString &rel, const QString &to, QString *err) override { return copyAtomic(root + "/" + rel, to, err); }
     bool put(const QString &from, const QString &rel, QString *err) override { return copyAtomic(from, root + "/" + rel, err); }
@@ -133,7 +136,7 @@ public:
         QDir().mkpath(QFileInfo(to).path());
         if (QFile::rename(root + "/" + rel, to))
             return true;
-        *err = QStringLiteral("Konnte nicht in den Papierkorb: ") + rel;
+        *err = lang::t("Konnte nicht in den Papierkorb: %1").arg(rel);
         return false;
     }
     bool stat(const QString &rel, RemoteFile &out, QString *) override
@@ -148,8 +151,8 @@ private:
 
 // ---------------------------------------------------------------- rclone
 
-static const QString kNoLogin = QStringLiteral("Noch nicht bei pCloud angemeldet");
-static const QString kOldLogin = QStringLiteral("Die Anmeldung bei pCloud ist abgelaufen");
+static QString noLogin() { return lang::t("Noch nicht bei pCloud angemeldet"); }
+static QString oldLogin() { return lang::t("Die Anmeldung bei pCloud ist abgelaufen"); }
 
 class RcloneBackend : public SyncBackend {
 public:
@@ -182,7 +185,7 @@ public:
     {
         QTemporaryDir d;
         const QString f = d.filePath("m");
-        return paths::writeAtomically(f, "Notizblatt gleicht diesen Ordner ab.\n", err) &&
+        return paths::writeAtomically(f, "Motiz gleicht diesen Ordner ab.\n", err) &&
                run({"copyto", f, remote + "/" + kMarker}, nullptr, err);
     }
     bool get(const QString &rel, const QString &to, QString *err) override
@@ -193,7 +196,7 @@ public:
         if (!run({"copyto", remote + "/" + rel, tmp}, nullptr, err))
             return false;
         if (!sys::replaceFile(tmp, to)) {
-            *err = QStringLiteral("%1: konnte nicht ersetzt werden").arg(t.fileName());
+            *err = lang::t("%1: konnte nicht ersetzt werden").arg(t.fileName());
             return false;
         }
         return true;
@@ -233,7 +236,7 @@ private:
         }
         if (!p.waitForFinished(10 * 60 * 1000)) {
             p.kill();
-            *err = QStringLiteral("Zeitüberschreitung bei der Übertragung.");
+            *err = lang::t("Zeitüberschreitung bei der Übertragung.");
             return false;
         }
         if (code)
@@ -244,7 +247,7 @@ private:
                 *err = l;
                 return false;
             }
-            *err = e.contains("dial tcp") || e.contains("no such host") ? QStringLiteral("Keine Verbindung zu pCloud.")
+            *err = e.contains("dial tcp") || e.contains("no such host") ? lang::t("Keine Verbindung zu pCloud.")
                                                                       : e.section(u'\n', -1).left(200);
             return false;
         }
@@ -259,11 +262,11 @@ private:
 QString loginProblem(const QString &e)
 {
     if (e.contains("didn't find section in config file"))
-        return kNoLogin;
+        return noLogin();
     // 1000/2000: Anmeldung nötig oder fehlgeschlagen, 2094: Zugang ungültig
     if (e.contains("access_token") || e.contains("Log in required") || e.contains("Log in failed") || e.contains("empty token found") ||
         e.contains("couldn't fetch token"))
-        return kOldLogin;
+        return oldLogin();
     return {};
 }
 
@@ -312,7 +315,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
     FileMap remote;
     bool initialized = false;
     if (!QFileInfo(root).isDir()) {
-        res.error = QStringLiteral("Der Notizordner fehlt: ") + root;
+        res.error = lang::t("Der Notizordner fehlt: %1").arg(root);
         return res;
     }
     if (!be.list(remote, initialized, &res.error))
@@ -320,7 +323,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
     if (!initialized) {
         if (!db.isEmpty()) {
             // Früher gab es hier schon einen Abgleich: vermutlich falscher oder nicht eingehängter Ordner
-            res.error = QStringLiteral("Der pCloud-Ordner sieht leer oder ausgetauscht aus. Zur Sicherheit wurde nichts verändert.");
+            res.error = lang::t("Der pCloud-Ordner sieht leer oder ausgetauscht aus. Zur Sicherheit wurde nichts verändert.");
             return res;
         }
         if (!be.init(&res.error))
@@ -333,7 +336,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
     for (auto it = db.cbegin(); it != db.cend(); ++it)
         gone += local.contains(it.key()) != remote.contains(it.key());
     if (!allowMass && gone > 5 && gone * 2 > db.size()) {
-        res.error = QStringLiteral("%1 Dateien fehlen auf einer Seite. Zur Sicherheit wurde nichts gelöscht.").arg(gone);
+        res.error = lang::t("%1 Dateien fehlen auf einer Seite. Zur Sicherheit wurde nichts gelöscht.").arg(gone);
         return res;
     }
 
@@ -358,7 +361,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
 
     for (const QString &rel : std::as_const(all)) {
         if (cancel && *cancel) {
-            res.error = QStringLiteral("Abgebrochen");
+            res.error = lang::t("Abgebrochen");
             return res;
         }
         const bool L = local.contains(rel), R = remote.contains(rel), known = db.contains(rel);
@@ -408,8 +411,8 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
                 continue;
             }
             const QFileInfo f(lp);
-            const QString keep = paths::freeName(QStringLiteral("%1/%2 (pCloud-Fassung %3).pdf")
-                                                     .arg(f.path(), f.completeBaseName(), QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")));
+            const QString keep = paths::freeName(f.path() + "/" + f.completeBaseName() +
+                                                 lang::t(" (pCloud-Fassung %1)").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")) + ".pdf");
             if (!copyAtomic(t, keep, &err)) {
                 fail(err);
                 continue;
@@ -470,7 +473,7 @@ SyncConfig SyncConfig::load()
     return c;
 }
 
-QString SyncConfig::remoteFor(const QString &path)
+QString SyncConfig::remoteFor(const QString &path, const QString &name)
 {
     QStringList parts;
     for (const QString &p : path.split(u'/', Qt::SkipEmptyParts))
@@ -478,17 +481,20 @@ QString SyncConfig::remoteFor(const QString &path)
             parts << t;
     const QString p = parts.join(u'/');
     // Nur den Sammelordner genannt: dort liegen auch andere Programme, also eigener Ordner darin
-    return "notizblatt-pcloud:" + (p.isEmpty() || p == defaultPath().section(u'/', 0, 0) ? defaultPath() : p);
+    // So heißt der Zugang in rclone seit jeher, sonst müssten sich alle neu anmelden
+    return "notizblatt-pcloud:" + (p.isEmpty() || p == defaultPath().section(u'/', 0, 0) ? defaultPath(name) : p);
 }
 
-QString SyncConfig::folderFor(const QString &picked, const QString &drive)
+QString SyncConfig::folderFor(const QString &picked, const QString &drive, const QString &name)
 {
     if (drive.isEmpty())
         return picked;
     const QString root = QDir::cleanPath(drive), p = QDir::cleanPath(picked);
     // cleanPath auch danach: Ein Laufwerk heißt unter Windows "P:/", schon mit Schrägstrich
-    return picked.isEmpty() || p == root || p == QDir::cleanPath(root + "/" + defaultPath().section(u'/', 0, 0))
-               ? QDir::cleanPath(root + "/" + defaultPath()) : picked;
+    if (!picked.isEmpty() && p != root && p != QDir::cleanPath(root + "/" + defaultPath().section(u'/', 0, 0)))
+        return picked;
+    const QString d = QDir::cleanPath(root + "/" + defaultPath(name)), former = QDir::cleanPath(root + "/" + defaultPath(kFormerName));
+    return !QFileInfo(d).isDir() && QFileInfo(former).isDir() ? former : d; // ein anderes Gerät legt die Notizen schon dort ab
 }
 
 void SyncConfig::save() const
@@ -642,8 +648,8 @@ void SyncService::finished(const SyncResult &r)
     m_thread = nullptr;
     if (r.ok) {
         m_state = Idle;
-        m_message = tr("Mit pCloud abgeglichen um %1").arg(QTime::currentTime().toString("HH:mm"));
-    } else if (r.error == kNoLogin || r.error == kOldLogin) {
+        m_message = tr("Mit pCloud abgeglichen um %1").arg(lang::time(QTime::currentTime()));
+    } else if (r.error == noLogin() || r.error == oldLogin()) {
         // Kein Fehler, sondern ein fehlender Schritt: nicht alle zwei Minuten neu versuchen
         m_state = NeedLogin;
         m_message = r.error;

@@ -1,5 +1,6 @@
 #include "Item.h"
 
+#include "core/Language.h"
 #include "core/Platform.h"
 
 #include <QCborArray>
@@ -17,7 +18,7 @@
 QString penKindName(PenKind k)
 {
     static const char *n[] = {"Kugelschreiber", "Füller", "Kalligrafie", "Pinsel", "Bleistift", "Textmarker"};
-    return QString::fromUtf8(n[int(k)]);
+    return lang::t(n[int(k)]);
 }
 
 QString shapeKindName(ShapeKind k)
@@ -26,13 +27,13 @@ QString shapeKindName(ShapeKind k)
                               "Rechtwinklig", "Raute", "Parallelogramm", "Trapez", "Fünfeck", "Sechseck",
                               "Achteck", "Stern", "Kreuz", "Blockpfeil", "Sprechblase", "Wolke", "Zylinder",
                               "Klammer", "Achsenkreuz"};
-    return QString::fromUtf8(n[int(k)]);
+    return lang::t(n[int(k)]);
 }
 
 QString lineDashName(LineDash d)
 {
     static const char *n[] = {"Durchgezogen", "Gestrichelt", "Gepunktet", "Strichpunkt"};
-    return QString::fromUtf8(n[int(d)]);
+    return lang::t(n[int(d)]);
 }
 
 quint64 newItemId()
@@ -661,7 +662,7 @@ static void shapeOps(const Item &it, DrawOps &ops)
 // ---------------------------------------------------------------- Text
 
 static double layoutText(const QString &text, const QString &family, double size, bool bold, bool italic,
-                         double width, QPainterPath *path, bool centered = false);
+                         double width, QPainterPath *path, TextAlign align = TextAlign::Left);
 
 static QFont itemFont(const QString &family, bool bold, bool italic)
 {
@@ -681,8 +682,9 @@ static QFont itemFont(const QString &family, bool bold, bool italic)
 
 // Setzt Text mit Umbruch; path in Seitenkoordinaten relativ zu (0,0). Gibt die Höhe zurück.
 static double layoutText(const QString &text, const QString &family, double size, bool bold, bool italic,
-                         double width, QPainterPath *path, bool centered)
+                         double width, QPainterPath *path, TextAlign align)
 {
+    const double side = align == TextAlign::Center ? 0.5 : align == TextAlign::Right ? 1 : 0;
     const QFont f = itemFont(family, bold, italic);
     const double k = size / 100.0;
     double y = 0;
@@ -701,7 +703,7 @@ static double layoutText(const QString &text, const QString &family, double size
                 break;
             line.setLineWidth(std::max(width / k, 20.0));
             if (path && !para.isEmpty())
-                raw.addText(centered ? (width / k - line.naturalTextWidth()) / 2 : 0, y + line.ascent(), f, para.mid(line.textStart(), line.textLength()));
+                raw.addText((width / k - line.naturalTextWidth()) * side, y + line.ascent(), f, para.mid(line.textStart(), line.textLength()));
             y += line.height();
         }
         tl.endLayout();
@@ -754,6 +756,17 @@ QRectF shapeTextRect(const Item &s)
     return q;
 }
 
+// Breite des längsten Worts bei Schriftgröße 1
+static double longestWord(const Item &it)
+{
+    const QFont font = itemFont(it.family, it.bold, it.italic);
+    const QFontMetricsF fm(font);
+    double word = 0;
+    for (const QString &w : it.text.simplified().split(QLatin1Char(' ')))
+        word = std::max(word, fm.horizontalAdvance(w) / font.pixelSize());
+    return word;
+}
+
 double shapeFontSize(const Item &it)
 {
     if (it.text.trimmed().isEmpty())
@@ -761,11 +774,7 @@ double shapeFontSize(const Item &it)
     const QRectF room = shapeTextRect(it);
     const auto fits = [&](double size) { return textHeight(it.text, it.family, size, it.bold, it.italic, room.width()) <= room.height() + 0.5; };
     // Lieber etwas kleiner schreiben als mitten im Wort umbrechen. Nur sehr lange Wörter werden geteilt.
-    const QFont font = itemFont(it.family, it.bold, it.italic);
-    const QFontMetricsF fm(font);
-    double word = 0;
-    for (const QString &w : it.text.simplified().split(QLatin1Char(' ')))
-        word = std::max(word, fm.horizontalAdvance(w) / font.pixelSize());
+    const double word = longestWord(it);
     double hi = it.fontSize;
     if (word * hi > room.width())
         hi = std::max(room.width() / word * 0.99, it.fontSize / 2);
@@ -779,6 +788,21 @@ double shapeFontSize(const Item &it)
     return lo;
 }
 
+// Kasten, in dessen Textfläche mindestens w × h passt. Die Oberkante bleibt, in die Breite wächst er nach beiden Seiten.
+static QRectF roomFor(const Item &it, double w, double h)
+{
+    // Der Platz ist ein fester Anteil des Kastens, abzüglich Rand
+    Item big = it;
+    big.rect = QRectF(0, 0, 1000, 1000);
+    const double pad = 2 * (kTextPad + it.width / 2);
+    const QSizeF s = shapeTextRect(big).size();
+    QRectF r = it.rect;
+    r.setWidth(std::max(r.width(), (w + pad) / ((s.width() + pad) / 1000)));
+    r.moveLeft(it.rect.center().x() - r.width() / 2);
+    r.setHeight(std::max(r.height(), (h + pad) / ((s.height() + pad) / 1000)));
+    return r;
+}
+
 // Der Text schrumpft in die Form hinein. Erst wenn er unlesbar klein würde, wächst sie in die Höhe.
 ItemPtr withShapeText(Item it, const QString &text)
 {
@@ -788,20 +812,55 @@ ItemPtr withShapeText(Item it, const QString &text)
     const double least = std::min(it.fontSize, kLeastShapeFont);
     if (shapeFontSize(it) >= least)
         return finalize(std::move(it));
-    const QRectF room = shapeTextRect(it);
-    const double h = textHeight(it.text, it.family, least, it.bold, it.italic, room.width());
-    // Der Platz ist ein fester Anteil der Höhe, abzüglich Rand
-    const double pad = 2 * (kTextPad + it.width / 2), share = std::max(0.1, (room.height() + pad) / it.rect.height());
-    QRectF r = it.rect;
-    r.setHeight(std::max(r.height(), (h + pad) / share));
-    return withRect(it, r);
+    return withRect(it, roomFor(it, 0, textHeight(it.text, it.family, least, it.bold, it.italic, shapeTextRect(it).width())));
+}
+
+ItemPtr withTextSize(Item it, double size, double maxWidth)
+{
+    it.fontSize = size;
+    if (it.type == ItemType::Table)
+        return withRowsFitted(std::move(it));
+    if (it.text.trimmed().isEmpty())
+        return finalize(std::move(it));
+    const double word = longestWord(it) * 1.02;
+    if (it.type == ItemType::Text) { // das längste Wort soll in eine Zeile passen, die Höhe folgt von selbst
+        const double w = std::max(it.rect.width(), std::min(word * size + 2 * kTextPad, maxWidth > 0 ? maxWidth : 1e9));
+        return withRect(it, QRectF(it.rect.topLeft(), QSizeF(w, it.rect.height())));
+    }
+    if (!holdsText(it) || shapeFontSize(it) > size - 0.06)
+        return finalize(std::move(it));
+    Item wide = it;
+    wide.rect = roomFor(it, word * size, 0);
+    if (maxWidth > 0 && wide.rect.width() > maxWidth) { // breiter als das Blatt geht nicht, dann bleibt die Schrift kleiner
+        const QPointF c = wide.rect.center();
+        wide.rect.setWidth(std::max(it.rect.width(), maxWidth));
+        wide.rect.moveCenter(c);
+        it.fontSize = wide.fontSize = std::max(shapeFontSize(it), std::min(size, shapeTextRect(wide).width() / word));
+    }
+    const double h = textHeight(it.text, it.family, it.fontSize, it.bold, it.italic, shapeTextRect(wide).width());
+    return withRect(it, roomFor(wide, 0, h));
+}
+
+double nextTextSize(double now, int dir)
+{
+    static const double sizes[] = {5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96};
+    if (dir > 0) {
+        for (double s : sizes)
+            if (s > now + 0.3)
+                return s;
+        return std::max(now, 96.0);
+    }
+    for (int i = int(std::size(sizes)) - 1; i >= 0; --i)
+        if (sizes[i] < now - 0.3)
+            return sizes[i];
+    return std::min(now, 5.0);
 }
 
 static void textOps(Item &it, DrawOps &ops)
 {
     QPainterPath p;
     const double h = layoutText(it.text, it.family, it.fontSize, it.bold, it.italic,
-                                it.rect.width() - 2 * kTextPad, &p) + 2 * kTextPad;
+                                it.rect.width() - 2 * kTextPad, &p, it.aligned()) + 2 * kTextPad;
     // Höhe folgt dem Text; obere linke Ecke bleibt auch bei Drehung stehen
     if (std::abs(h - it.rect.height()) > 0.01) {
         const QPointF before = it.boxTransform().map(it.rect.topLeft());
@@ -820,7 +879,7 @@ static void textOps(Item &it, DrawOps &ops)
     }
     if (!p.isEmpty()) {
         DrawOp o;
-        o.color = it.color;
+        o.color = it.ink();
         o.path = t.map(p.translated(it.rect.topLeft() + QPointF(kTextPad, kTextPad)));
         o.path.setFillRule(Qt::WindingFill);
         ops << o;
@@ -853,16 +912,37 @@ int tableCellAt(const Item &t, const QPointF &page)
     return -1;
 }
 
+ItemPtr withRowsFitted(Item it)
+{
+    const int nc = it.cols.size(), nr = it.rows.size();
+    QVector<double> high;
+    double sum = 0;
+    for (int r = 0; r < nr; ++r) {
+        double h = it.rows[r] * it.rect.height();
+        for (int c = 0; c < nc; ++c)
+            if (const QString t = it.cells.value(r * nc + c); !t.isEmpty())
+                h = std::max(h, textHeight(t, it.family, it.fontSize, it.bold || (it.headerRow && r == 0), it.italic,
+                                           it.cols[c] * it.rect.width() - 2 * kTextPad) + kTextPad);
+        high << h;
+        sum += h;
+    }
+    if (sum < it.rect.height() + 0.01)
+        return finalize(std::move(it));
+    for (int r = 0; r < nr; ++r)
+        it.rows[r] = high[r] / sum;
+    return withRect(it, QRectF(it.rect.topLeft(), QSizeF(it.rect.width(), sum)));
+}
+
 static void shapeTextOps(const Item &it, DrawOps &ops)
 {
     if (it.text.isEmpty() || !holdsText(it))
         return;
     const QRectF r = shapeTextRect(it);
     QPainterPath p;
-    const double h = layoutText(it.text, it.family, shapeFontSize(it), it.bold, it.italic, r.width(), &p, true);
+    const double h = layoutText(it.text, it.family, shapeFontSize(it), it.bold, it.italic, r.width(), &p, it.aligned());
     DrawOp txt;
-    txt.color = it.color;
-    txt.path = it.boxTransform().map(p.translated(r.x(), r.center().y() - h / 2));
+    txt.color = it.ink();
+    txt.path = it.boxTransform().map(p.translated(r.x(), it.textTop ? r.y() : r.center().y() - h / 2));
     txt.path.setFillRule(Qt::WindingFill);
     ops << txt;
 }
@@ -915,7 +995,7 @@ static void tableOps(const Item &it, DrawOps &ops)
         ops << g;
 
     DrawOp txt;
-    txt.color = it.color;
+    txt.color = it.ink();
     txt.path.setFillRule(Qt::WindingFill);
     for (int i = 0; i < std::min<int>(it.cells.size(), nc * nr); ++i) {
         if (it.cells[i].isEmpty())
@@ -923,7 +1003,7 @@ static void tableOps(const Item &it, DrawOps &ops)
         const QRectF c = tableCellRect(it, i);
         QPainterPath p;
         const double h = layoutText(it.cells[i], it.family, it.fontSize, it.bold || (it.headerRow && i < nc),
-                                    it.italic, c.width() - 2 * kTextPad, &p);
+                                    it.italic, c.width() - 2 * kTextPad, &p, it.aligned());
         txt.path.addPath(p.translated(c.x() + kTextPad, c.y() + std::max(kTextPad / 2, (c.height() - h) / 2)));
     }
     if (!txt.path.isEmpty()) {
@@ -959,6 +1039,8 @@ static void imageOp(const Item &it, const QImage &img, DrawOps &ops)
     DrawOp o;
     o.kind = DrawOp::Image;
     o.image = img;
+    if (it.type == ItemType::Image)
+        o.src = it.crop;
     QTransform t;
     t.translate(it.rect.x(), it.rect.y());
     t.scale(it.rect.width(), it.rect.height());
@@ -1149,10 +1231,16 @@ void paintOps(QPainter &p, const DrawOps &ops, double opacity, bool multiply)
             // Stark verkleinerte Bilder vorab sauber herunterrechnen
             const double tw = std::hypot(full.m11(), full.m12()), th = std::hypot(full.m21(), full.m22());
             QImage im = o.image;
-            if (tw > 1 && th > 1 && tw * 2 < im.width() && th * 2 < im.height())
-                im = im.scaled(qCeil(tw * 1.5), qCeil(th * 1.5), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            p.setTransform(QTransform::fromScale(1.0 / im.width(), 1.0 / im.height()) * full);
-            p.drawImage(0, 0, im);
+            // Zugeschnitten: So groß wäre das ganze Bild
+            const double iw = tw / o.src.width(), ih = th / o.src.height();
+            if (tw > 1 && th > 1 && iw * 2 < im.width() && ih * 2 < im.height())
+                im = im.scaled(qCeil(iw * 1.5), qCeil(ih * 1.5), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            const QRectF part(o.src.x() * im.width(), o.src.y() * im.height(), o.src.width() * im.width(), o.src.height() * im.height());
+            p.setTransform(QTransform::fromScale(1 / part.width(), 1 / part.height()) * full);
+            if (o.src == QRectF(0, 0, 1, 1))
+                p.drawImage(0, 0, im);
+            else
+                p.drawImage(QRectF(QPointF(0, 0), part.size()), im, part);
             p.restore();
         }
     }
@@ -1367,7 +1455,8 @@ ItemPtr recognizeShape(const Item &st)
 
 namespace {
 enum Key { KType = 0, KColor, KFill, KWidth, KOpacity, KDash, KPen, KPts, KNib, KShape, KRect, KAngle, KCols,
-           KRows, KCells, KHeader, KText, KFamily, KFontSize, KBold, KItalic, KClipRect, KMark, KQuads, KId, KVer };
+           KRows, KCells, KHeader, KText, KFamily, KFontSize, KBold, KItalic, KClipRect, KMark, KQuads, KId, KVer, KCrop,
+           KAlign, KTextTop, KTextColor };
 
 void putVar(QByteArray &b, qint64 v)
 {
@@ -1480,9 +1569,14 @@ QCborMap Item::toCbor() const
         m[KFontSize] = fontSize;
         if (bold) m[KBold] = true;
         if (italic) m[KItalic] = true;
+        if (align != TextAlign::Auto) m[KAlign] = int(align);
+        if (textTop) m[KTextTop] = true;
+        if (textColor.isValid()) m[KTextColor] = qint64(textColor.rgba());
     }
     if (type == ItemType::PdfClip)
         m[KClipRect] = rectArr(clipRect);
+    if (type == ItemType::Image && crop != QRectF(0, 0, 1, 1))
+        m[KCrop] = rectArr(crop);
     if (type == ItemType::TextMark) {
         m[KMark] = int(mark);
         QCborArray q;
@@ -1522,7 +1616,13 @@ bool Item::fromCbor(const QCborMap &m, Item &it)
     it.fontSize = m[KFontSize].toDouble(14);
     it.bold = m[KBold].toBool(false);
     it.italic = m[KItalic].toBool(false);
+    it.align = TextAlign(std::clamp<qint64>(m[KAlign].toInteger(0), 0, int(TextAlign::Right)));
+    it.textTop = m[KTextTop].toBool(false);
+    if (m[KTextColor].isInteger())
+        it.textColor = QColor::fromRgba(QRgb(m[KTextColor].toInteger()));
     it.clipRect = arrRect(m[KClipRect]);
+    if (const QRectF c = arrRect(m[KCrop]) & QRectF(0, 0, 1, 1); c.width() > 1e-4 && c.height() > 1e-4)
+        it.crop = c;
     it.mark = MarkKind(std::clamp<qint64>(m[KMark].toInteger(0), 0, 3));
     for (const auto &v : m[KQuads].toArray()) it.quads << arrRect(v);
     if (it.type == ItemType::Stroke && it.pts.isEmpty())

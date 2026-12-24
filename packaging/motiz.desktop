@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Motiz
+GenericName=PDF Notes
+GenericName[de]=PDF-Notizen
+Comment=Write on PDFs with your pen and take notes
+Comment[de]=Mit dem Stift in PDFs schreiben und Notizen anlegen
+Exec=motiz %F
+Icon=motiz
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=PDF;Notes;Pen;Annotation;
+Keywords[de]=PDF;Notizen;Stift;Annotation;Notizblatt;
+StartupNotify=true

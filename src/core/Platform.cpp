@@ -1,5 +1,7 @@
 #include "Platform.h"
 
+#include "Language.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -61,9 +63,9 @@ QString sys::rclone()
 QString sys::rcloneMissing()
 {
 #ifdef Q_OS_WIN
-    return QCoreApplication::translate("sys", "rclone fehlt. Bitte Notizblatt neu installieren.");
+    return lang::t("rclone fehlt. Bitte Motiz neu installieren.");
 #else
-    return QCoreApplication::translate("sys", "rclone fehlt. Installieren mit: sudo apt install rclone");
+    return lang::t("rclone fehlt. Installieren mit: sudo apt install rclone");
 #endif
 }
 

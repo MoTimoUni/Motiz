@@ -1,5 +1,5 @@
 #!/bin/bash
-# Baut Notizblatt. Quellen werden ins Linux-Dateisystem gespiegelt, weil /mnt/c langsam ist.
+# Baut Motiz. Quellen werden ins Linux-Dateisystem gespiegelt, weil /mnt/c langsam ist.
 # Aufruf: tools/build.sh [Ziel ...]
 set -eo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"

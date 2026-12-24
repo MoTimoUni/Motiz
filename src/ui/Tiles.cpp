@@ -38,7 +38,8 @@ static void paintClipSharp(QPainter &p, const Item &it, double scale, bool allow
     static QCache<QPair<quint64, int>, QImage> cache(64 * 1024); // Kosten in KB
     const double need = it.rect.width() * scale;
     if (need > it.image.width() * 1.15 && it.clipSrc) {
-        const QPair<quint64, int> key(it.id ^ (quint64(it.clipRect.width() * 100) << 20), qRound(need));
+        const QRectF &c = it.clipRect;
+        const QPair<quint64, int> key(it.id ^ (quint64(qHashMulti(7, c.x(), c.y(), c.width(), c.height())) << 1), qRound(need));
         QImage img;
         {
             QMutexLocker l(&mutex);

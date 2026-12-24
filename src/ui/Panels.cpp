@@ -1,6 +1,7 @@
 #include "Panels.h"
 
 #include "Theme.h"
+#include "core/Language.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -60,7 +61,7 @@ public:
         if (p.kind == PenKind::Highlighter) {
             q.setPen(QColor(40, 40, 50));
             q.setFont(theme::font(18, 500));
-            q.drawText(rect(), Qt::AlignCenter, QStringLiteral("Textmarker auf Text"));
+            q.drawText(rect(), Qt::AlignCenter, lang::t("Textmarker auf Text"));
         }
         Item it;
         it.type = ItemType::Stroke;
@@ -98,8 +99,8 @@ void paintPenKind(QPainter &p, const QRectF &r, PenKind k)
 
 QString penKindShort(PenKind k)
 {
-    static const QStringList n = {"Kuli", "Füller", "Kalligrafie", "Pinsel", "Bleistift", "Marker"};
-    return n.value(int(k), penKindName(k));
+    static const char *n[] = {"Kuli", "Füller", "Kalligrafie", "Pinsel", "Bleistift", "Marker"};
+    return lang::t(n[int(k)], "pen");
 }
 } // namespace
 
@@ -120,7 +121,7 @@ PenPanel::PenPanel(ToolState *t, QWidget *window) : PopupPanel(window), m_t(t), 
     m_box->addWidget(m_color);
     m_width = new ValueSlider(tr("Stärke"), 0.3, 40, " pt", 1, true);
     m_width->setTrack(ValueSlider::Wedge);
-    m_opacity = new ValueSlider(tr("Deckkraft"), 5, 100, " %", 0, false);
+    m_opacity = new ValueSlider(tr("Deckkraft"), 5, 100, tr(" %"), 0, false);
     m_nib = new ValueSlider(tr("Federwinkel"), 0, 180, "°", 0, false);
     m_box->addWidget(m_width);
     m_box->addWidget(m_opacity);
@@ -264,7 +265,7 @@ ShapePanel::ShapePanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("F
     QWidget *dashes = dashRow(d);
     d->select(int(t->shapeDash));
     m_box->addWidget(dashes);
-    auto *op = new ValueSlider(tr("Deckkraft der Füllung"), 5, 100, " %", 0, false);
+    auto *op = new ValueSlider(tr("Deckkraft der Füllung"), 5, 100, tr(" %"), 0, false);
     op->setValue(t->shapeFill.alpha() ? t->shapeFill.alphaF() * 100 : 35);
     m_box->addWidget(op);
     const auto show = [=](int i) {
@@ -329,6 +330,15 @@ TextPanel::TextPanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("Tex
     connect(i, &QAbstractButton::toggled, this, [t](bool on) { t->textItalic = on; t->changed(); });
     connect(s, &ValueSlider::changed, this, [t](double v) { t->textSize = v; t->changed(); });
     connect(c, &ColorGrid::picked, this, [t](const QColor &col) { t->textColor = col; t->changed(); });
+    // Beim Schreiben an der Leiste geändert: hier genauso anzeigen
+    connect(t, &ToolState::stateChanged, this, [=] {
+        const QSignalBlocker x(b), y(i);
+        fam->setValue(std::max<int>(0, fams.indexOf(t->textFamily)));
+        b->setChecked(t->textBold);
+        i->setChecked(t->textItalic);
+        s->setValue(t->textSize);
+        c->setColor(t->textColor);
+    });
 }
 
 MarkPanel::MarkPanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("PDF-Text überstreichen"))
@@ -443,8 +453,8 @@ void paintPaper(QPainter &p, const QRectF &r, const Template &t, double spacing)
 
 QString templateShort(Template::Kind k)
 {
-    static const QStringList n = {"Blanko", "Liniert", "Mit Rand", "Kariert", "Punkte", "Isometrisch", "Millimeter", "Noten", "Cornell"};
-    return n.value(int(k), Template::name(k));
+    static const char *n[] = {"Blanko", "Liniert", "Mit Rand", "Kariert", "Punkte", "Isometrisch", "Millimeter", "Noten", "Cornell"};
+    return lang::t(n[int(k)]);
 }
 
 TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new TileGroup(this)), m_paper(new TileGroup(this))
@@ -467,13 +477,13 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
     }
     v->addLayout(grid);
     // Papierfarben als Punkte auf dem freien Platz in der zweiten Reihe
-    static const QVector<QPair<QColor, QString>> papers = {
+    static const QVector<QPair<QColor, const char *>> papers = {
         {QColor(Qt::white), "Weiß"}, {QColor("#FFFBEF"), "Creme"}, {QColor("#F3F5F7"), "Hellgrau"}, {QColor("#FFF9C9"), "Hellgelb"}, {QColor("#22262E"), "Dunkel"}};
     auto *row = new QHBoxLayout;
     row->setSpacing(2);
     row->addWidget(heading(tr("Papierfarbe")), 1);
     for (int i = 0; i < papers.size(); ++i) {
-        auto *b = new Tile(papers[i].second, {44, 44}, [i](QPainter &p, const QRectF &r, bool) {
+        auto *b = new Tile(lang::t(papers[i].second), {44, 44}, [i](QPainter &p, const QRectF &r, bool) {
             p.setPen(QPen(theme::mix(papers[i].first, colors().dim, 0.45), 1.2));
             p.setBrush(papers[i].first);
             p.drawEllipse(r.center(), 13, 13);
@@ -623,7 +633,7 @@ ExtendPanel::ExtendPanel(QWidget *window) : PopupPanel(window, tr("Notizplatz ne
     QSettings s;
     auto *side = new Segments({tr("Rechts"), tr("Links"), tr("Unten"), tr("Oben")}, s.value("extend/side", 0).toInt() & 3);
     m_box->addWidget(side);
-    auto *w = new ValueSlider(tr("Größe im Verhältnis zur Seite"), 20, 200, " %", 0, false);
+    auto *w = new ValueSlider(tr("Größe im Verhältnis zur Seite"), 20, 200, tr(" %"), 0, false);
     w->setValue(s.value("extend/size", 100).toDouble());
     m_box->addWidget(w);
     auto *tpl = new TemplatePicker;

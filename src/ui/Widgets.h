@@ -89,6 +89,7 @@ public:
     void setCaption(bool on);             // Name unter dem Symbol
     void setSize(int px, int icon = 24);
     void setDot(const QColor &c);         // Farbe statt Symbol
+    void setGlyph(const QString &t);      // Text statt Symbol, etwa die Schriftgröße
     void setAccent(bool on) { m_accent = on; update(); }
     void setAlert(bool on) { m_alert = on; update(); }
     void setBacked(bool on);              // eigene Fläche mit Schatten, für allein stehende Knöpfe
@@ -97,7 +98,7 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override;
 private:
-    QString m_icon;
+    QString m_icon, m_glyph;
     QColor m_dot;
     int m_px = 48, m_ic = 24;
     bool m_caption = false, m_accent = false, m_alert = false, m_backed = false;
@@ -106,7 +107,7 @@ private:
 class TextButton : public TouchButton {
     Q_OBJECT
 public:
-    enum Kind { Primary, Tonal, Plain, Danger };
+    enum Kind { Primary, Tonal, Plain, Danger, Warm };
     explicit TextButton(const QString &text, Kind k = Tonal, const QString &icon = {}, QWidget *parent = nullptr);
     void setIconName(const QString &n) { m_icon = n; updateGeometry(); update(); }
     void setKind(Kind k) { m_kind = k; update(); }
@@ -122,6 +123,10 @@ private:
     int m_h = 46;
     bool m_left = false;
 };
+
+// Freiwillige Spende: öffnet die Ko-fi-Seite im Browser. Schaltet nichts frei, sonst verlangt der Microsoft Store seinen
+// eigenen Kauf (Store-Regel 10.8.2).
+TextButton *coffeeButton();
 
 // Kachel mit Bild und Beschriftung, z. B. Papierarten, Formen, Einfügen
 class Tile : public TouchButton {
@@ -166,6 +171,7 @@ public:
     void setValue(int i);
     void setSegmentEnabled(int i, bool on);
     int value() const { return m_v; }
+    const QStringList &names() const { return m_names; }
     QRect segment(int i) const;
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;

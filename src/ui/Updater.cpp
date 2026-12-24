@@ -13,6 +13,7 @@
 #include <QVersionNumber>
 
 namespace {
+// Unter diesen Namen fragen auch die alten Fassungen (bis 0.4 hieß das Programm Notizblatt)
 #ifdef Q_OS_WIN
 constexpr auto kId = "notizblatt";
 #else

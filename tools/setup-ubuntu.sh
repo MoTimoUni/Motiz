@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installiert alles, was zum Bauen und Testen von Notizblatt unter Ubuntu/Kubuntu nötig ist.
+# Installiert alles, was zum Bauen und Testen von Motiz unter Ubuntu/Kubuntu nötig ist.
 # Aufruf: sudo bash tools/setup-ubuntu.sh
 set -e
 export DEBIAN_FRONTEND=noninteractive

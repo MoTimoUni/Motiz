@@ -106,6 +106,8 @@ void PopupPanel::popupAt(const QPoint &p)
     open();
 }
 
+void PopupPanel::keepClear(const QWidget *w, const QRect &r) { m_clear = QRect(w->mapTo(parentWidget(), r.topLeft()), r.size()); }
+
 void PopupPanel::place()
 {
     const QSize w = parentWidget()->size();
@@ -119,6 +121,19 @@ void PopupPanel::place()
         p.setY(m_at.top() - gap - height());
     p.setX(std::clamp(p.x(), 8, std::max(8, w.width() - width() - 8)));
     p.setY(std::clamp(p.y(), 8, std::max(8, bottom - height())));
+    if (!m_clear.isEmpty() && m_clear.intersects(QRect(p, size()))) {
+        QRect bar = m_at; // die ganze Leiste, in der der Knopf sitzt
+        if (const QWidget *b = m_anchor ? m_anchor->parentWidget() : nullptr; b && b != parentWidget())
+            bar = QRect(b->mapTo(parentWidget(), QPoint(0, 0)), b->size());
+        const auto fit = [&](int y) { return std::clamp(y, 8, std::max(8, bottom - height())); };
+        const int right = std::max(m_clear.right(), bar.right()) + 16, left = std::min(m_clear.left(), bar.left()) - 16 - width();
+        // Lieber neben Leiste und Objekt. Reicht das nicht, wenigstens neben das Objekt
+        for (const int x : {right, left, m_clear.right() + 24, m_clear.left() - 24 - width()})
+            if (x >= 8 && x + width() <= w.width() - 8) {
+                p = {x, fit(x < bar.right() && x + width() > bar.left() ? bar.bottom() + gap : bar.top())};
+                break;
+            }
+    }
     move(p);
 }
 

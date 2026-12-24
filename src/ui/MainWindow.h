@@ -12,6 +12,7 @@
 #include "core/Sync.h"
 
 #include <QMainWindow>
+#include <optional>
 #include <memory>
 
 class QHBoxLayout;
@@ -22,6 +23,7 @@ class Updater;
 class MainWindow : public QMainWindow {
     Q_OBJECT
     friend class TestUiMore;
+    friend class TestUiText;
     friend class TestUiCrawl;
     friend class TestUiTouch;
 public:
@@ -90,7 +92,12 @@ private:
     void insertPdfPages(const QString &file, int at);
     void choosePdfPages(int at);
     void insertPdfObjectDialog();
-    void insertPdfObject(const std::shared_ptr<PdfSource> &src, int page);
+    // Fragt nach den Seiten. sheets: mehrere Seiten pro Blatt anbieten
+    void loadToInsert(const QString &file, bool sheets, const std::function<void(std::shared_ptr<PdfSource>, QVector<int>, int perSheet)> &f);
+    PageState paperLike(int page) const;                   // leeres Blatt, das zu dieser Seite passt
+    void placePdf(const QString &file, std::optional<QPointF> at = {}); // Seiten als verschiebbare Bilder aufs Papier
+    void takeFiles(const QStringList &files, std::optional<QPointF> at, bool onPaper); // hineingezogen oder eingefügt
+    void askPdf(const QString &file, std::optional<QPointF> at);
     void insertTable(int rows, int cols);
     void flatten(bool all);
     void exportPdf(bool flat);

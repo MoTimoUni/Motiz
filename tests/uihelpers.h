@@ -192,9 +192,9 @@ inline void waitPenIdle() { QTest::qWait(480); }
         static QTemporaryDir home;                                                           \
         for (const char *v : {"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "NB_HOME"}) \
             qputenv(v, home.path().toUtf8());                                                \
-        QCoreApplication::setOrganizationName("NotizblattTest");                             \
+        QCoreApplication::setOrganizationName("MotizTest");                             \
         /* Windows kennt die XDG-Pfade nicht: dort trennt der Name die gleichzeitigen Läufe */ \
-        QCoreApplication::setApplicationName("NotizblattTest" + ownName());                  \
+        QCoreApplication::setApplicationName("MotizTest" + ownName());                  \
         QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, home.path());      \
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());         \
         QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough); \

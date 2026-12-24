@@ -1,5 +1,5 @@
 #pragma once
-// Bringt ein frisch geöffnetes Dokument in die Form, mit der Notizblatt arbeitet:
+// Bringt ein frisch geöffnetes Dokument in die Form, mit der Motiz arbeitet:
 //  - von uns verbreiterte Seiten werden auf die ursprüngliche Seite zurückgesetzt
 //  - Annotationen, die wir bearbeiten können, werden zu Items und aus der Seite entfernt
 // Beim Schreiben wird dieselbe Datei noch einmal geöffnet und mit preparePdfLike genau so

@@ -3,6 +3,7 @@
 #include "Fz.h"
 #include "PdfPrepare.h"
 #include "PdfSource.h"
+#include "core/Language.h"
 
 #include <QCborValue>
 #include <QDateTime>
@@ -362,7 +363,14 @@ struct Writer {
                 s += "re f\n0 g /P0 Do\n";
             } else if (item && !o.image.isNull()) {
                 pdf_dict_puts(c, xobjects(res), "Im0", imageFor(*item));
-                mat(s, QTransform(1, 0, 0, -1, 0, 1) * o.imageXf);
+                const QTransform up(1, 0, 0, -1, 0, 1);
+                if (o.src == QRectF(0, 0, 1, 1)) {
+                    mat(s, up * o.imageXf);
+                } else { // zugeschnitten: Rahmen begrenzt das ganze Bild
+                    mat(s, o.imageXf);
+                    s += "0 0 1 1 re W n\n";
+                    mat(s, up * QTransform::fromTranslate(-o.src.x(), -o.src.y()) * QTransform::fromScale(1 / o.src.width(), 1 / o.src.height()));
+                }
                 s += "/Im0 Do\n";
             }
             if (wrapped)
@@ -794,7 +802,7 @@ QByteArray writePdf(const DocState &state, const WriteOptions &opt, QString *err
 {
     if (state.pages.isEmpty()) {
         if (error)
-            *error = QStringLiteral("Das Dokument hat keine Seiten.");
+            *error = lang::t("Das Dokument hat keine Seiten.");
         return {};
     }
     fz_context *c = ctx();

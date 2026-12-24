@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Tiles.h"
 #include "core/Document.h"
+#include "core/Language.h"
 #include "core/Platform.h"
 #include "core/Sync.h"
 
@@ -23,6 +24,7 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
+#include <QRegularExpression>
 #include <QStyledItemDelegate>
 
 using theme::colors;
@@ -100,12 +102,12 @@ QString friendlyTime(const QDateTime &t)
 {
     const qint64 d = t.date().daysTo(QDate::currentDate());
     if (d == 0)
-        return FileGrid::tr("Heute, %1").arg(t.toString("HH:mm"));
+        return FileGrid::tr("Heute, %1").arg(lang::time(t.time()));
     if (d == 1)
-        return FileGrid::tr("Gestern, %1").arg(t.toString("HH:mm"));
+        return FileGrid::tr("Gestern, %1").arg(lang::time(t.time()));
     if (d > 1 && d < 7)
-        return QLocale().dayName(t.date().dayOfWeek()) + t.toString(", HH:mm");
-    return t.toString("dd.MM.yyyy");
+        return QLocale().dayName(t.date().dayOfWeek()) + ", " + lang::time(t.time());
+    return QLocale().toString(t.date(), FileGrid::tr("dd.MM.yyyy"));
 }
 
 QRect moreRect(const QRect &cell) { return QRect(cell.right() - 53, cell.bottom() - 57, 48, 48); }
@@ -286,7 +288,7 @@ QVector<QFileInfo> listFolder(const QString &dir, const QStringList &patterns)
     QVector<QFileInfo> l;
     const QDir d(dir);
     for (const QFileInfo &f : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name | QDir::LocaleAware))
-        if (f.fileName() != "Originale")
+        if (f.fileName() != "Originale" && f.fileName() != "Originals") // je nach Sprache, siehe Document::store
             l << f;
     if (!patterns.isEmpty())
         l += d.entryInfoList(patterns, QDir::Files | QDir::Readable, QDir::Time);
@@ -452,4 +454,245 @@ void FilePicker::accept(const QString &path)
     const auto f = m_f;
     done();
     f(path);
+}
+
+// ================================================================ Seiten aussuchen
+
+namespace {
+enum { ChosenRole = Qt::UserRole + 10 };
+
+class PageDelegate : public QStyledItemDelegate {
+public:
+    PageDelegate(const std::shared_ptr<PdfSource> &src, QListView *view) : QStyledItemDelegate(view), m_view(view), m_pages(PdfSource::stateFor(src).pages) {}
+    ~PageDelegate() override { *m_stop = true; }
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return m_view->gridSize(); }
+    static QRectF card(const QRect &cell) { return QRectF(cell).adjusted(7, 7, -7, -7); }
+    void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
+    {
+        const theme::Colors &c = colors();
+        const QRectF r = card(o.rect);
+        const bool on = i.data(ChosenRole).toBool();
+        p->save();
+        p->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        p->setPen(on ? QPen(c.accent, 2.5) : QPen(Qt::NoPen));
+        p->setBrush(on ? c.soft : c.field);
+        p->drawRoundedRect(r, 14, 14);
+        const QRectF room = r.adjusted(10, 10, -10, -32);
+        const PageState &pg = *m_pages[i.row()];
+        const QSizeF s = pg.rect().size().scaled(room.size(), Qt::KeepAspectRatio);
+        const QRectF t(QPointF(room.center().x() - s.width() / 2, room.center().y() - s.height() / 2), s);
+        theme::shadow(*p, t, 3, 1);
+        const QPixmap pm = thumb(i.row());
+        if (pm.isNull())
+            p->fillRect(t, Qt::white);
+        else
+            p->drawPixmap(t, pm, QRectF());
+        p->setFont(theme::font(13, on ? 700 : 550));
+        p->setPen(on ? c.accent : c.dim);
+        p->drawText(QRectF(r.x(), r.bottom() - 28, r.width(), 24), Qt::AlignCenter, QString::number(i.row() + 1));
+        if (on) {
+            const QPointF at(r.right() - 17, r.top() + 17);
+            p->setPen(Qt::NoPen);
+            p->setBrush(c.accent);
+            p->drawEllipse(at, 12, 12);
+            theme::icon(*p, "check", at, 16, c.onAccent);
+        }
+        p->restore();
+    }
+
+private:
+    // Zeichnet nur, was zu sehen ist: höchstens zwei Seiten gleichzeitig, die zuletzt gebrauchte zuerst
+    QPixmap thumb(int page) const
+    {
+        if (const auto it = m_done.constFind(page); it != m_done.cend())
+            return *it;
+        m_wanted.removeOne(page);
+        m_wanted << page;
+        start();
+        return {};
+    }
+    void start() const
+    {
+        while (m_busy < 2 && !m_wanted.isEmpty()) {
+            const int page = m_wanted.takeLast();
+            if (!m_view->viewport()->rect().adjusted(0, -200, 0, 200).intersects(m_view->visualRect(m_view->model()->index(page, 0))))
+                continue; // inzwischen weggerollt
+            ++m_busy;
+            const PagePtr pg = m_pages[page];
+            const double k = 170 * m_view->devicePixelRatioF() / std::max(pg->rect().width(), pg->rect().height() * 0.75);
+            QThreadPool::globalInstance()->start([this, page, pg, k, stop = m_stop] {
+                const QImage img = *stop ? QImage() : TileRenderer::renderPage(*pg, k);
+                QMetaObject::invokeMethod(qApp, [=, this] {
+                    if (*stop) // Fenster ist schon zu
+                        return;
+                    --m_busy;
+                    m_done.insert(page, QPixmap::fromImage(img));
+                    m_view->viewport()->update();
+                    start();
+                });
+            });
+        }
+    }
+    QListView *m_view;
+    QVector<PagePtr> m_pages;
+    mutable QHash<int, QPixmap> m_done;
+    mutable QVector<int> m_wanted;
+    mutable int m_busy = 0;
+    std::shared_ptr<std::atomic_bool> m_stop = std::make_shared<std::atomic_bool>(false);
+};
+} // namespace
+
+PagePicker *PagePicker::choose(QWidget *w, const QString &title, const std::shared_ptr<PdfSource> &src, bool sheets, const Done &done)
+{
+    auto *p = new PagePicker(w, title, src, sheets, done);
+    p->open();
+    return p;
+}
+
+PagePicker::PagePicker(QWidget *w, const QString &title, const std::shared_ptr<PdfSource> &src, bool sheets, const Done &done)
+    : Sheet(w, title, 780, 660)
+{
+    auto *row = new QHBoxLayout;
+    row->setSpacing(10);
+    m_edit = new QLineEdit;
+    m_edit->setPlaceholderText(tr("Seiten antippen oder eintippen, z. B. 1-3, 8"));
+    row->addWidget(m_edit, 1);
+    m_all = new TextButton(tr("Alle"), TextButton::Tonal);
+    m_all->setObjectName("pages-all");
+    row->addWidget(m_all);
+    body()->addLayout(row);
+
+    m_list = new QListView;
+    m_list->setObjectName("pages-list");
+    auto *model = new QStandardItemModel(m_list);
+    for (int i = 0; i < src->pageCount(); ++i)
+        model->appendRow(new QStandardItem);
+    m_list->setModel(model);
+    m_list->setItemDelegate(new PageDelegate(src, m_list));
+    m_list->setViewMode(QListView::IconMode);
+    m_list->setResizeMode(QListView::Adjust);
+    m_list->setMovement(QListView::Static);
+    m_list->setSelectionMode(QAbstractItemView::NoSelection);
+    m_list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_list->setFrameShape(QFrame::NoFrame);
+    m_list->viewport()->setAutoFillBackground(false);
+    m_list->viewport()->installEventFilter(this);
+    m_list->installEventFilter(this);
+    Flick::on(m_list);
+    body()->addWidget(m_list, 1);
+    if (sheets) {
+        m_sheets = new Segments({tr("Ganze Seiten"), tr("2 pro Blatt"), tr("3 pro Blatt"), tr("4 pro Blatt")});
+        m_sheets->setObjectName("pages-sheets");
+        m_sheets->setToolTip(tr("Mehrere Folien auf einem Blatt, mit Platz zum Mitschreiben"));
+        body()->addWidget(m_sheets);
+        connect(m_sheets, &Segments::changed, this, &PagePicker::refresh);
+    }
+
+    connect(m_edit, &QLineEdit::textEdited, this, [=, this](const QString &t) { setChosen(parse(t, model->rowCount()), true); });
+    connect(m_all, &QAbstractButton::clicked, this, [=, this] {
+        QVector<int> l;
+        if (chosen().size() < model->rowCount())
+            for (int i = 0; i < model->rowCount(); ++i)
+                l << i;
+        setChosen(l, false);
+    });
+    addButton(tr("Abbrechen"), TextButton::Tonal, [this] { this->done(); });
+    m_ok = addButton(tr("Einfügen"), TextButton::Primary, [this, done] {
+        const QVector<int> l = chosen();
+        const int per = perSheet();
+        this->done();
+        if (!l.isEmpty())
+            done(l, per);
+    });
+    setChosen({}, false);
+}
+
+QVector<int> PagePicker::chosen() const
+{
+    QVector<int> l;
+    for (int i = 0; i < m_list->model()->rowCount(); ++i)
+        if (m_list->model()->index(i, 0).data(ChosenRole).toBool())
+            l << i;
+    return l;
+}
+
+QRect PagePicker::cardRect(int page) const { return PageDelegate::card(m_list->visualRect(m_list->model()->index(page, 0))).toRect(); }
+
+void PagePicker::setChosen(const QVector<int> &pages, bool typed)
+{
+    QAbstractItemModel *m = m_list->model();
+    const QSet<int> on(pages.begin(), pages.end());
+    for (int i = 0; i < m->rowCount(); ++i)
+        if (m->index(i, 0).data(ChosenRole).toBool() != on.contains(i))
+            m->setData(m->index(i, 0), on.contains(i), ChosenRole);
+    if (!typed)
+        m_edit->setText(text(chosen()));
+    else if (!pages.isEmpty())
+        m_list->scrollTo(m->index(pages.last(), 0));
+    refresh();
+}
+
+void PagePicker::refresh()
+{
+    const int n = int(chosen().size()), per = perSheet(), sheets = (n + per - 1) / per;
+    m_all->setText(n == m_list->model()->rowCount() ? tr("Keine") : tr("Alle"));
+    m_ok->setText(!n ? tr("Einfügen") : per > 1 ? (sheets == 1 ? tr("Als 1 Blatt einfügen") : tr("Als %1 Blätter einfügen").arg(sheets))
+                  : n == 1 ? tr("1 Seite einfügen") : tr("%1 Seiten einfügen").arg(n));
+    m_ok->setEnabled(n > 0);
+    m_ok->updateGeometry();
+    m_all->updateGeometry();
+}
+
+bool PagePicker::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == m_list && e->type() == QEvent::Resize) { // Karten füllen die Breite gleichmäßig
+        const int w = m_list->width() - m_list->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_list->verticalScrollBar()) - 4, cols = std::max(2, w / 148);
+        m_list->setGridSize({w / cols, int(w / cols * 1.32) + 18});
+    } else if (o == m_list->viewport() && e->type() == QEvent::MouseButtonRelease) {
+        const auto *m = static_cast<QMouseEvent *>(e);
+        const QModelIndex i = m_list->indexAt(m->position().toPoint());
+        if (m->button() == Qt::LeftButton && i.isValid() && m->position().x() >= 0) { // beim Wischen liegt sie draußen
+            QSet<int> on;
+            for (int p : chosen())
+                on << p;
+            const bool set = !on.contains(i.row());
+            const int from = m->modifiers() & Qt::ShiftModifier && m_last >= 0 ? m_last : i.row();
+            for (int p = std::min(from, i.row()); p <= std::max(from, i.row()); ++p)
+                set ? void(on << p) : void(on.remove(p));
+            m_last = i.row();
+            setChosen(QVector<int>(on.begin(), on.end()), false);
+        }
+    }
+    return Sheet::eventFilter(o, e);
+}
+
+QVector<int> PagePicker::parse(const QString &text, int count)
+{
+    static const QRegularExpression part(QStringLiteral("(\\d+)(\\s*[-\u2013]\\s*(\\d*))?"));
+    QSet<int> on;
+    for (auto it = part.globalMatch(text); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        int a = m.captured(1).left(6).toInt(), b = m.captured(3).isEmpty() ? a : m.captured(3).left(6).toInt();
+        if (a > b)
+            std::swap(a, b);
+        for (int p = std::max(a, 1); p <= std::min(b, count); ++p)
+            on << p - 1;
+    }
+    QVector<int> l(on.begin(), on.end());
+    std::sort(l.begin(), l.end());
+    return l;
+}
+
+QString PagePicker::text(const QVector<int> &pages)
+{
+    QStringList l;
+    for (int i = 0; i < pages.size();) {
+        int k = i;
+        while (k + 1 < pages.size() && pages[k + 1] == pages[k] + 1)
+            ++k;
+        l << (k == i ? QString::number(pages[i] + 1) : QStringLiteral("%1-%2").arg(pages[i] + 1).arg(pages[k] + 1));
+        i = k + 1;
+    }
+    return l.join(QStringLiteral(", "));
 }

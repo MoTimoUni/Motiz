@@ -87,7 +87,7 @@ class TestPdf : public QObject {
     void compareRenderers(const DocState &st, int page, const QString &name, double tol = 1.2, double popTol = 2)
     {
         const QImage ours = paintPage(*st.pages[page], 2);
-        keep(name + "_notizblatt", ours);
+        keep(name + "_motiz", ours);
         const QByteArray pdf = writePdf(st);
         QVERIFY(!pdf.isEmpty());
         QCOMPARE(qpdfCheck(pdf), QString());

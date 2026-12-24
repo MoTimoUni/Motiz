@@ -1,5 +1,7 @@
 #include "Template.h"
 
+#include "core/Language.h"
+
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <cmath>
@@ -8,7 +10,7 @@ QString Template::name(Kind k)
 {
     static const char *n[] = {"Blanko", "Liniert", "Liniert mit Rand", "Kariert", "Gepunktet",
                               "Isometrisch", "Millimeterpapier", "Notenlinien", "Cornell"};
-    return QString::fromUtf8(n[int(k)]);
+    return lang::t(n[int(k)]);
 }
 
 double Template::defaultSpacing(Kind k)
