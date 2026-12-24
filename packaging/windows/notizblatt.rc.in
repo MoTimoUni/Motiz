@@ -1,8 +1,8 @@
 #include <winver.h>
-IDI_ICON1 ICON "notizblatt.ico"
+IDI_ICON1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/packaging/windows/notizblatt.ico"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION NB_RC_VERSION
-PRODUCTVERSION NB_RC_VERSION
+FILEVERSION @NB_RC_VERSION@
+PRODUCTVERSION @NB_RC_VERSION@
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Notizblatt"
       VALUE "ProductName", "Notizblatt"
-      VALUE "FileVersion", NB_RC_TEXT
-      VALUE "ProductVersion", NB_RC_TEXT
+      VALUE "FileVersion", "@PROJECT_VERSION@"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
       VALUE "OriginalFilename", "notizblatt.exe"
     END
   END

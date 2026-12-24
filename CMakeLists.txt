@@ -35,10 +35,9 @@ if(UI_SRC)
   add_executable(notizblatt src/main.cpp)
   if(WIN32)
     enable_language(RC)
-    target_sources(notizblatt PRIVATE packaging/windows/notizblatt.rc)
     string(REPLACE "." "," NB_RC_VERSION "${PROJECT_VERSION},0")
-    set_source_files_properties(packaging/windows/notizblatt.rc PROPERTIES
-      COMPILE_DEFINITIONS "NB_RC_VERSION=${NB_RC_VERSION};NB_RC_TEXT=\"${PROJECT_VERSION}\"")
+    configure_file(packaging/windows/notizblatt.rc.in notizblatt.rc @ONLY)
+    target_sources(notizblatt PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/notizblatt.rc)
     set_target_properties(notizblatt PROPERTIES WIN32_EXECUTABLE ON) # ohne schwarzes Fenster
     file(COPY packaging/windows/fonts DESTINATION ${CMAKE_BINARY_DIR}) # sonst fehlen sie den Tests
   endif()

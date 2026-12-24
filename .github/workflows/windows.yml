@@ -38,13 +38,18 @@ jobs:
             mingw-w64-ucrt-x86_64-libmupdf
             mingw-w64-ucrt-x86_64-rclone
             mingw-w64-ucrt-x86_64-nsis
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: .ccache
           key: ccache-windows-${{ github.sha }}
           restore-keys: ccache-windows-
       - name: Bauen
         run: mkdir -p bilder && bash tools/windows.sh bauen
+      - uses: actions/cache/save@v6
+        if: always() # auch nach einem Fehler: Der nächste Bau geht dann schneller
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
       - name: Testen
         id: test
         run: bash tools/windows.sh testen

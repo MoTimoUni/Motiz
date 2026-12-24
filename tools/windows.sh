@@ -10,7 +10,7 @@ VERSION=$(sed -n 's/^project(Notizblatt VERSION \([0-9.]*\).*/\1/p' "$SRC/CMakeL
 
 bauen() {
   cmake -G Ninja -S "$SRC" -B "$B" -DCMAKE_BUILD_TYPE=Release
-  cmake --build "$B"
+  cmake --build "$B" -- -k 0 # alle Fehler auf einmal zeigen
 }
 testen() {
   # Jeder Prozess braucht rund 250 MB; der letzte Lauf mit der Skalierung, die Windows auf Tablets vorschlägt
