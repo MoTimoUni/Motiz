@@ -13,6 +13,7 @@
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <algorithm>
+#include <utility>
 
 // ---------------------------------------------------------------- Pfade
 
@@ -368,6 +369,12 @@ void Document::saveSoon()
     m_timer.start(m_save == Failed ? 10000 : delay);
 }
 
+void Document::flush()
+{
+    if (m_autosave && hasUnsavedChanges() && m_save != Failed)
+        m_timer.start(0);
+}
+
 void Document::startSave()
 {
     if (m_running || !hasUnsavedChanges())
@@ -408,6 +415,7 @@ void Document::finishSave(quint64 rev, const QByteArray &bytes, const QString &e
     if (ok) {
         m_savedRev = rev;
         m_error.clear();
+        m_warned = false;
         m_save = hasUnsavedChanges() ? Dirty : Clean;
         emit saved(m_path);
         if (hasUnsavedChanges())
@@ -418,6 +426,8 @@ void Document::finishSave(quint64 rev, const QByteArray &bytes, const QString &e
         if (!bytes.isEmpty())
             paths::writeAtomically(paths::recovery() + "/" + QFileInfo(m_path).fileName(), bytes, nullptr);
         saveSoon(); // später erneut versuchen
+        if (!std::exchange(m_warned, true))
+            emit notice(tr("%1 lässt sich gerade nicht speichern (%2). Ist die PDF noch in einem anderen Programm offen? Notizblatt versucht es weiter.").arg(title(), err));
     }
     emit saveStateChanged();
 }

@@ -55,7 +55,8 @@ public:
     QRect selectionRect() const;          // in Widget-Koordinaten
     void clearSelection();
     void selectAll();
-    void select(int page, const ItemList &items);
+    void select(int page, const ItemList &items, bool fresh = false);
+    bool isFresh() const { return m_fresh; } // gerade gezeichnet, noch nicht angetippt
     void deleteSelection();
     void copySelection();
     void cutSelection();
@@ -70,6 +71,7 @@ public:
     Q_INVOKABLE void editSelected();      // Text bzw. erste Zelle der Auswahl bearbeiten
     void insertPdfObject(const std::shared_ptr<PdfSource> &src, int page);
     void finishEditing();                 // offenes Textfeld übernehmen
+    void storeEditing();                  // Getipptes übernehmen, das Textfeld bleibt offen
     bool isEditing() const { return m_editor; }
     bool isDrawing() const { return m_action != Action::None; }
 
@@ -142,7 +144,7 @@ private:
     void revealEditor();                               // Eingabe über der Bildschirmtastatur halten
     void textAt(int page, const QPointF &pt);          // Textwerkzeug: Text, Zelle, Form oder neues Feld bearbeiten
     bool writeInShape(int page, const QPointF &pt);    // Form an der Stelle beschriften
-    void placeShape(const ItemPtr &it);                // gezeichnete Form ablegen, Lostippen schreibt hinein
+    void placeShape(const ItemPtr &it);                // gezeichnete Form ablegen: Lostippen schreibt hinein, die Griffe ändern die Größe
     ItemPtr typeTarget(int *page = nullptr) const;     // Form, in die losgetippte Buchstaben gehen
     void updateDev(const QRectF &dev);
     PagePtr shownPage(int i) const;                    // ohne die gerade angehobenen Objekte
@@ -190,7 +192,13 @@ private:
     bool singleLine() const;
     QPolygonF selectionOutline() const;                // Seite, vier Ecken
     QVector<QPair<int, QPointF>> handles() const;      // Gerätepixel
+    struct Grab {
+        Action action = Action::None;
+        int handle = HNone;
+    };
+    Grab grabAt(const QPointF &dev, Src src) const;    // was der Zeiger hier an der Auswahl anfasst
     bool grabSelection(const Input &in);               // Griff oder Fläche der Auswahl getroffen: anfassen
+    Qt::CursorShape grabCursor(const Grab &g) const;
     void beginTransform(const Input &in, Action a, int handle);
     void updateTransform(const Input &in);
     void endTransform(const Input &in);
@@ -247,9 +255,12 @@ private:
 
     // Auswahl
     Selection m_sel;
+    bool m_fresh = false;           // gerade gezeichnet: nur die Griffe fassen an, innen entsteht die nächste Form
+    ShapeKind m_lastShape = ShapeKind::Rect;
     bool m_lifted = false;
+    bool m_dragging = false;        // Zittern beim Antippen verschiebt nichts
     bool m_tapSelects = false;      // Antippen statt Schieben wählt das Objekt darunter aus
-    Selection m_placed;             // gerade gezeichnete Form, bis zur nächsten Berührung
+    Selection m_placed;             // mit dem Stift erkannte Form, bis zur nächsten Berührung
     int m_handle = HNone;
     QTransform m_xf;                // laufende Verschiebung/Skalierung (Seite)
     ItemList m_changed;             // laufende Fassung bei Einzelobjekten

@@ -165,7 +165,7 @@ IconButton *SelectionBar::add(const QString &icon, const QString &name, const st
 
 void SelectionBar::refresh()
 {
-    const bool show = m_c->hasSelection() && !m_c->isDrawing() && !m_c->isEditing();
+    const bool show = m_c->hasSelection() && !m_c->isFresh() && !m_c->isDrawing() && !m_c->isEditing();
     if (!show) {
         hide();
         if (!m_c->hasSelection())

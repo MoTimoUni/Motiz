@@ -1,6 +1,7 @@
 // Undo/Redo, Seitenoperationen, Autospeichern und Sicherungskopien.
 #include "core/Document.h"
 #include "helpers.h"
+#include "pdf/Fz.h"
 
 class TestDocument : public QObject {
     Q_OBJECT
@@ -175,6 +176,69 @@ private slots:
         again.addItems(1, {makeStroke(PenKind::Ballpoint, {50, 50}, Qt::black, 2)});
         QVERIFY(again.saveNow());
         QCOMPARE(QDir(d->filePath("Originale")).entryList(QDir::Files).size(), 1);
+    }
+
+    // Die geöffnete Datei selbst ändert sich, und das sieht man ihr an: im Dateimanager und in den PDF-Eigenschaften
+    void savingMovesTheDates()
+    {
+        const auto info = [](const QByteArray &pdf, const char *key) {
+            const auto s = PdfSource::open(pdf);
+            QMutexLocker lock(&s->mutex());
+            fz_context *c = fzx::ctx();
+            pdf_obj *d = pdf_dict_get(c, pdf_trailer(c, s->doc()), PDF_NAME(Info));
+            return QByteArray(pdf_to_text_string(c, pdf_dict_gets(c, d, key)));
+        };
+        const QDateTime old = QDateTime::currentDateTime().addDays(-3);
+        auto doc = openFile(foreignPdf(1));
+        const QString p = doc->path();
+        {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(old, QFileDevice::FileModificationTime));
+        }
+        doc = std::make_unique<Document>(PdfSource::stateFor(PdfSource::open(read(p))), p);
+        QVERIFY(std::abs(QFileInfo(p).lastModified().secsTo(old)) < 5);
+        QSignalSpy saved(doc.get(), &Document::saved);
+        doc->addItems(0, {makeStroke(PenKind::Ballpoint, {50, 50}, Qt::black, 2)});
+        doc->flush();
+        QVERIFY(saved.wait(5000));
+        QCOMPARE(saved.first().first().toString(), p);
+        QVERIFY(std::abs(QFileInfo(p).lastModified().secsTo(QDateTime::currentDateTime())) < 10);
+        QCOMPARE(PdfSource::open(read(p))->info(0).items.size(), 1);
+        const QByteArray mod = info(read(p), "ModDate");
+        QVERIFY2(mod.startsWith("D:" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd").toLatin1()), mod.constData());
+        QVERIFY(info(read(p), "CreationDate").isEmpty()); // die fremde PDF nennt keins, wir erfinden auch keins
+    }
+
+    // Hält ein anderes Programm die Datei fest, gibt es genau eine Meldung, und später klappt es doch noch
+    void lockedFileIsReported()
+    {
+        DocState st;
+        st.pages << blankPage(Template::Grid);
+        paths::writeAtomically(d->filePath("sperre"), "x", nullptr);
+        Document doc(st, d->filePath("sperre/Notiz.pdf"));
+        doc.setAutosave(false);
+        QSignalSpy notice(&doc, &Document::notice);
+        doc.addItems(0, {makeStroke(PenKind::Ballpoint, {50, 50}, Qt::black, 2)});
+        QVERIFY(!doc.saveNow());
+        QVERIFY(!doc.saveNow());
+        QCOMPARE(notice.size(), 1);
+        QVERIFY(QFile::remove(d->filePath("sperre")));
+        QVERIFY(doc.saveNow());
+        QCOMPARE(int(doc.saveState()), int(Document::Clean));
+#ifdef Q_OS_WIN
+        // So hält ein Betrachter die Datei offen: lesen ja, ersetzen nein
+        QFile viewer(doc.path());
+        QVERIFY(viewer.open(QIODevice::ReadOnly));
+        doc.addItems(0, {makeStroke(PenKind::Ballpoint, {50, 90}, Qt::black, 2)});
+        QVERIFY(!doc.saveNow());
+        QCOMPARE(notice.size(), 2);
+        qInfo() << notice.last().first().toString();
+        viewer.close();
+        QVERIFY(doc.saveNow());
+        QCOMPARE(PdfSource::open(read(doc.path()))->info(0).items.size(), 2);
+#endif
+        QFile::remove(paths::recovery() + "/Notiz.pdf");
     }
 
     void backupAfterFlattenIsReallyTheOriginal()

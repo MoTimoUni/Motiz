@@ -301,7 +301,7 @@ void Settings::help(QVBoxLayout *v, Updater *updates)
         {"dotsgrip", tr("Leiste verschieben"), tr("Am Griff an einen anderen Rand ziehen. Stifte lassen sich halten und umsortieren.")},
         {"wheel", tr("Schnellkreis"), tr("Ziehen verschiebt ihn, antippen klappt ihn auf, eine Aktion darin gedrückt halten tauscht sie aus.")},
         {"shapes", tr("Saubere Formen"), tr("Kreis, Linie oder Rechteck zeichnen und am Ende kurz stillhalten. Lostippen auf der Tastatur schreibt direkt hinein.")},
-        {"hand", tr("Beim Schieben antippen"), tr("Ein Tipp auf eine Form, einen Text oder ein Bild wählt es aus. Dann verschieben oder an den Griffen vergrößern.")},
+        {"hand", tr("Objekte antippen"), tr("Beim Schieben und mit dem Formwerkzeug wählt ein Tipp aus: dann verschieben oder an den Griffen vergrößern. Ein Doppelklick ändert den Text.")},
         {"grid", tr("Seiten sortieren"), tr("In der Seitenleiste oder Übersicht eine Seite halten und an ihren neuen Platz ziehen.")},
     };
     for (const auto &r : rows)

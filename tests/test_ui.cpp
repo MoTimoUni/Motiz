@@ -17,6 +17,13 @@ static QVector<QPointF> box(QRectF r) { return {r.topLeft(), r.topRight(), r.bot
 
 class TestUi : public QObject {
     Q_OBJECT
+    // Der erste Buchstabe öffnet das Textfeld, die nächsten gehen schon hinein
+    static void typeOn(const QString &s)
+    {
+        for (QChar ch : s)
+            QTest::keyClick(QApplication::focusWidget(), ch.toLatin1());
+    }
+
 private slots:
     void penWritesAndUndo()
     {
@@ -295,6 +302,188 @@ private slots:
         const QPointF in = u.d()->page(0).items.first()->rect.center();
         QTest::mouseDClick(u.c(), Qt::LeftButton, {}, u.at(in).toPoint());
         QVERIFY(u.editor());
+    }
+    // Formwerkzeug: Griffe ändern die Größe, daneben und in einer frischen Form entsteht eine neue
+    void shapeToolResizesOrDraws()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        u.w->activateWindow();
+        const auto item = [&](int i) { return u.d()->page(0).items.at(i); };
+        const auto moved = [](const QRectF &a, const QRectF &b) { return std::max(QLineF(a.topLeft(), b.topLeft()).length(), QLineF(a.bottomRight(), b.bottomRight()).length()); };
+        u.t()->setTool(Tool::Shape);
+        u.t()->shape = ShapeKind::Rect;
+        emit u.t()->stateChanged();
+        u.drag({100, 100}, {260, 200});
+        QCOMPARE(u.items(), 1);
+        QVERIFY(u.c()->isFresh() && u.find("sel-edit") && !u.find("sel-edit")->isVisible());
+        u.shot("form-frisch");
+        // frisch gezeichnet: Ecke ziehen
+        u.drag({260, 200}, {300, 240});
+        QCOMPARE(u.items(), 1);
+        QVERIFY(moved(item(0)->rect, {100, 100, 200, 140}) < 3);
+        QVERIFY(u.c()->hasSelection() && !u.c()->isFresh() && u.find("sel-edit")->isVisible());
+        // Seite ziehen, dann in der Mitte anfassen und verschieben
+        u.drag({300, 170}, {280, 170});
+        QVERIFY(moved(item(0)->rect, {100, 100, 180, 140}) < 3);
+        u.drag({190, 170}, {200, 190});
+        QCOMPARE(u.items(), 1);
+        QVERIFY(moved(item(0)->rect, {110, 120, 180, 140}) < 3);
+        // daneben: neue Form. In ihr gleich noch eine, denn angetippt wurde sie nicht.
+        u.drag({100, 320}, {300, 520});
+        QCOMPARE(u.items(), 2);
+        u.drag({150, 370}, {250, 420});
+        QCOMPARE(u.items(), 3);
+        QVERIFY(moved(item(1)->rect, {100, 320, 200, 200}) < 3);
+        // einmal antippen, dann vergrößern: keine neue Form
+        const QRectF first = item(0)->rect;
+        u.click(first.center());
+        QVERIFY(u.c()->hasSelection() && !u.editor() && u.c()->selection().first() == item(0));
+        u.shot("form-angetippt");
+        u.drag(first.bottomRight(), first.bottomRight() + QPointF(50, 20));
+        QCOMPARE(u.items(), 3);
+        QVERIFY(moved(item(0)->rect, first.adjusted(0, 0, 50, 20)) < 3);
+        // Text hineintippen, daneben klicken beendet nur. Danach sind die Griffe wieder Griffe.
+        typeOn("Niere");
+        QVERIFY(u.editor());
+        u.c()->finishEditing();
+        QCOMPARE(item(0)->text, QString("Niere"));
+        const QRectF full = item(0)->rect;
+        u.drag(full.topLeft(), full.topLeft() - QPointF(30, 20));
+        QCOMPARE(u.items(), 3);
+        QVERIFY(moved(item(0)->rect, full.adjusted(-30, -20, 0, 0)) < 3);
+        // Doppelklick auf den Text ändert ihn, ein einfacher Klick nicht
+        const QPointF mid = item(0)->rect.center();
+        u.click({450, 700});
+        QVERIFY(!u.c()->hasSelection());
+        QCOMPARE(u.items(), 3);
+        u.click(mid);
+        QVERIFY(!u.editor());
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        QTest::mouseDClick(u.c(), Qt::LeftButton, {}, u.at(mid).toPoint());
+        QVERIFY(u.editor());
+        QCOMPARE(u.editor()->toPlainText(), QString("Niere"));
+        QTest::keyClicks(u.editor(), "n");
+        u.c()->finishEditing();
+        QCOMPARE(item(0)->text, QString("Nieren"));
+        QCOMPARE(u.items(), 3);
+        // andere Form gewählt: Ein Pfeil darf genau an einem Griff beginnen
+        QVERIFY(u.c()->hasSelection());
+        u.t()->shape = ShapeKind::Arrow;
+        emit u.t()->stateChanged();
+        QVERIFY(!u.c()->hasSelection());
+        const QRectF r = item(0)->rect;
+        u.drag({r.right(), r.center().y()}, {r.right() + 90, r.center().y()});
+        QCOMPARE(u.items(), 4);
+        QCOMPARE(item(0)->rect, r);
+        QCOMPARE(u.last()->shape, ShapeKind::Arrow);
+        // Entf löscht die frische Form
+        u.t()->shape = ShapeKind::Ellipse;
+        emit u.t()->stateChanged();
+        u.drag({350, 560}, {450, 620});
+        QCOMPARE(u.items(), 5);
+        QTest::keyClick(u.c(), Qt::Key_Delete);
+        QCOMPARE(u.items(), 4);
+    }
+    // Stift: zweimal auf den Text tippen, auch leicht zittrig und in einem flachen Kasten
+    void penTapsTwiceToWrite()
+    {
+        for (const Tool t : {Tool::Shape, Tool::Hand, Tool::Select}) {
+            Ui u;
+            u.note(Template::Blank);
+            Item it;
+            it.type = ItemType::Shape;
+            it.shape = ShapeKind::Rect;
+            it.rect = {100, 100, 130, 26};
+            u.d()->addItems(0, {withShapeText(std::move(it), "Niere")});
+            const QRectF r = u.last()->rect;
+            u.t()->setTool(t);
+            const QPointF on = r.center() + QPointF(0, 4), px(2 / u.c()->view().scale, 1 / u.c()->view().scale);
+            u.draw({on, on + px});
+            QVERIFY(u.c()->hasSelection() && !u.editor());
+            u.draw({on, on + px});
+            QVERIFY2(u.editor(), qPrintable(QString::number(int(t))));
+            QCOMPARE(u.last()->rect, r);
+            QCOMPARE(u.items(), 1);
+            // Tippen im Kasten neben dem Feld beendet die Eingabe und öffnet sie nicht gleich wieder
+            u.draw({{r.left() + 2, r.top() + 2}});
+            QVERIFY(!u.editor());
+            QCOMPARE(u.last()->rect, r);
+        }
+    }
+    // Tabelle mit dem Stift: Ein Tipp führt von der offenen Zelle in die nächste
+    void penTapsThroughCells()
+    {
+        Ui u;
+        u.note(Template::Blank);
+        QVERIFY(QMetaObject::invokeMethod(u.w->findChild<TablePanel *>(), "chosen", Q_ARG(int, 3), Q_ARG(int, 3)));
+        u.t()->setTool(Tool::Hand);
+        const auto cell = [&](int i) { return tableCellRect(*u.last(), i).center(); };
+        u.draw({cell(4)});
+        QVERIFY(u.c()->hasSelection());
+        if (!u.editor()) // eingefügt ist die Tabelle meist schon ausgewählt
+            u.draw({cell(4)});
+        QVERIFY(u.editor());
+        QTest::keyClicks(u.editor(), "Mitte");
+        u.draw({cell(5)});
+        QVERIFY(u.editor());
+        QVERIFY(u.editor()->toPlainText().isEmpty());
+        QTest::keyClicks(u.editor(), "rechts");
+        u.c()->finishEditing();
+        QCOMPARE(u.last()->cells.value(4), QString("Mitte"));
+        QCOMPARE(u.last()->cells.value(5), QString("rechts"));
+    }
+    // Fensterwechsel: Getipptes steht sofort in der Datei, das Textfeld bleibt offen
+    void leavingTheAppSaves()
+    {
+        Ui u;
+        QVERIFY(u.open(foreignPdf(1)));
+        const QString p = u.d()->path();
+        const auto stored = [&] {
+            QFile f(p);
+            const auto s = f.open(QIODevice::ReadOnly) ? PdfSource::open(f.readAll()) : nullptr;
+            return s && !s->info(0).items.isEmpty() ? s->info(0).items.last()->text : QString();
+        };
+        const auto leave = [&] { emit qApp->applicationStateChanged(Qt::ApplicationInactive); };
+        u.t()->setTool(Tool::Shape);
+        u.t()->shape = ShapeKind::Rect;
+        u.drag({100, 100}, {260, 200});
+        typeOn("Niere");
+        QVERIFY(u.editor());
+        QTextCursor c = u.editor()->textCursor();
+        c.setPosition(2);
+        u.editor()->setTextCursor(c);
+        leave();
+        QVERIFY(u.editor());
+        QCOMPARE(u.editor()->textCursor().position(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(stored(), QString("Niere"), 5000);
+        leave(); // nichts Neues: nichts passiert
+        QTest::keyClicks(u.editor(), "x");
+        QCOMPARE(u.editor()->toPlainText(), QString("Nixere"));
+        u.c()->finishEditing();
+        QCOMPARE(u.items(), 1);
+        QCOMPARE(u.last()->text, QString("Nixere"));
+        // freies Textfeld und leeres Feld
+        u.t()->setTool(Tool::Text);
+        u.click({100, 260});
+        leave();
+        QVERIFY(u.editor());
+        QTest::keyClicks(u.editor(), "frei");
+        leave();
+        QVERIFY(u.editor());
+        QTRY_COMPARE_WITH_TIMEOUT(stored(), QString("frei"), 5000);
+        QTest::keyClicks(u.editor(), "er");
+        u.c()->finishEditing();
+        QCOMPARE(u.items(), 2);
+        QCOMPARE(u.last()->text, QString("freier"));
+        // Text ganz gelöscht: Das Feld verschwindet, die Form daneben bleibt
+        u.click(u.last()->bounds.center());
+        QVERIFY(u.editor() && u.editor()->toPlainText() == "freier");
+        u.editor()->selectAll();
+        QTest::keyClick(u.editor(), Qt::Key_Delete);
+        leave();
+        QCOMPARE(u.items(), 1);
+        QCOMPARE(u.last()->type, ItemType::Shape);
     }
     // Form ziehen und lostippen: Die Buchstaben gehen hinein und sind keine Kürzel
     void typeIntoNewShape()

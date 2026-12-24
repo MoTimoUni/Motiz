@@ -760,6 +760,16 @@ struct Writer {
             pdf_dict_puts(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), "NBCreated", PDF_TRUE);
         pdf_dict_puts(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), "NBTouched", PDF_TRUE);
 
+        // „Geändert am“ in den Dokumenteigenschaften, das zeigen PDF-Programme an
+        const int64_t now = QDateTime::currentSecsSinceEpoch();
+        pdf_obj *info = pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Info));
+        if (!pdf_is_dict(c, info)) {
+            info = pdf_dict_put_dict(c, pdf_trailer(c, doc), PDF_NAME(Info), 2);
+            if (!prim)
+                pdf_dict_put_date(c, info, PDF_NAME(CreationDate), now);
+        }
+        pdf_dict_put_date(c, info, PDF_NAME(ModDate), now);
+
         fz_buffer *buf = fz_new_buffer(c, prim ? size_t(prim->data().size()) + (1 << 20) : 1 << 20);
         fz_output *out = fz_new_output_with_buffer(c, buf);
         pdf_write_options wo = pdf_default_write_options;

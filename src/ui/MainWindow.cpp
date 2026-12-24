@@ -145,6 +145,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
         m_pagePanel->prepare(true);
         m_pagePanel->popup(a);
     });
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive)
+            return;
+        // Wer zum Dateimanager wechselt, soll dort schon alles finden, auch Text aus einem offenen Feld
+        m_canvas->storeEditing();
+        for (Tab &t : m_docs)
+            t.doc->flush();
+    });
     connect(m_start, &StartPage::openPdf, this, &MainWindow::openDialog);
     connect(m_start, &StartPage::openFile, this, &MainWindow::openPath);
     connect(m_start, &StartPage::openSettings, this, [this](bool cloud) { openSettings(cloud ? Settings::Storage : Settings::Writing); });

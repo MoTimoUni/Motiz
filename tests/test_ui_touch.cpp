@@ -636,11 +636,13 @@ private slots:
         QCOMPARE(u.last()->rect, QRectF(100, 100, 160, 60));
         QVERIFY(shapeFontSize(*u.last()) < u.last()->fontSize - 1);
         QVERIFY(u.last()->rect.adjusted(-2, -2, 2, 2).contains(u.last()->bounds));
-        // Formwerkzeug: antippen beschriftet, ziehen zeichnet (ohne Stift auch mit dem Finger)
+        // Formwerkzeug: antippen wählt aus, nochmal antippen beschriftet, ziehen zeichnet (ohne Stift auch mit dem Finger)
         for (const ShapeKind k : {ShapeKind::Ellipse, ShapeKind::Diamond, ShapeKind::Triangle}) {
             const QRectF r(100 + 150 * int(k == ShapeKind::Diamond) + 300 * int(k == ShapeKind::Triangle), 300, 130, 100);
             shape(k, r);
             u.t()->setTool(Tool::Shape);
+            tap(r.center() + QPointF(0, 12));
+            QVERIFY(u.c()->hasSelection() && !u.editor());
             tap(r.center() + QPointF(0, 12));
             QVERIFY(u.editor());
             QTest::keyClicks(u.editor(), "Zelle");

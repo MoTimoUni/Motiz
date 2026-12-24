@@ -7,7 +7,7 @@ WORK="${NB_WORK:-$HOME/notizblatt}"
 mkdir -p "$WORK/src"
 # Nach Inhalt vergleichen und keine Zeitstempel übernehmen: sonst gilt eine Datei, die während eines laufenden Baus
 # geändert wurde, beim nächsten Mal als schon übersetzt.
-rsync -rlpD --checksum --delete --exclude .git --exclude paket "$SRC/" "$WORK/src/"
+rsync -rlpD --checksum --delete --exclude .git --exclude paket --exclude build-windows "$SRC/" "$WORK/src/"
 [ -f "$WORK/build/build.ninja" ] || cmake -G Ninja -S "$WORK/src" -B "$WORK/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
 # Auf Geräten mit wenig Speicher nicht alles gleichzeitig übersetzen (je Compiler rund 1 GB) und den Bau
 # einsperren: Wird es trotzdem eng, bricht nur er ab und nicht ein anderes offenes Programm.

@@ -44,7 +44,8 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 | Stift | schreibt; das Radiererende und die Stifttaste radieren (Taste ist umstellbar) |
 | Ein Finger | verschiebt das Papier (auf „Zwei Fingern“ umstellbar, dann stört der Handballen nie) |
 | Zwei Finger | zoomen und verschieben |
-| Beim Schieben (Hand) etwas antippen | wählt Form, Text, Tabelle oder Bild aus; dann verschieben oder an den Griffen vergrößern. Ohne Antippen rollt nur das Papier |
+| Beim Schieben (Hand) oder mit dem Formwerkzeug etwas antippen | wählt Form, Text, Tabelle oder Bild aus; dann verschieben oder an den Griffen vergrößern. Ohne Antippen rollt das Papier oder es entsteht eine neue Form |
+| Doppelklick oder zweimal tippen auf eine Form oder einen Text | Text ändern |
 | Zwei Finger tippen | rückgängig (drei Finger: wiederholen) |
 | Doppeltipp | vergrößern oder zurück auf Seitenbreite |
 | Lange drücken | weitere Aktionen, auf Papier, Dateien, Tabs und Seiten; auf Knöpfen erscheint der Name |
@@ -58,7 +59,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
 - **Verschieben:** „Auswahl“ wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
 - **Saubere Formen:** Form zeichnen und den Stift am Ende kurz stillhalten.
-- **In Formen schreiben:** Form zeichnen und auf der Tastatur lostippen. Oder mit dem Text- oder Formwerkzeug hineintippen, oder die Form auswählen und nochmal antippen. Der Text sitzt mittig und wandert mit. Reicht der Platz nicht, wird die Schrift kleiner; ziehst du die Form größer, wächst sie wieder bis zur eingestellten Größe.
+- **In Formen schreiben:** Form zeichnen und auf der Tastatur lostippen. Oder doppelt auf die Form klicken, oder mit dem Textwerkzeug hineintippen. An den Griffen einer frisch gezeichneten Form änderst du gleich ihre Größe, daneben gezogen entsteht die nächste. Der Text sitzt mittig und wandert mit. Reicht der Platz nicht, wird die Schrift kleiner; ziehst du die Form größer, wächst sie wieder bis zur eingestellten Größe.
 - **Ohne Stift:** Einstellungen → Schreiben → „Mit dem Finger zeichnen“. Formen, Marker und Ausschnitt gehen auch so mit dem Finger, solange kein Stift benutzt wurde.
 - **PDF-Ausschnitt:** Rahmen um eine Abbildung ziehen und überall einfügen.
 - **Tabellen:** mit dem Textwerkzeug in eine Zelle tippen. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
@@ -76,7 +77,7 @@ Mit angesteckter Tastatur gehen auch diese Tasten (nicht direkt nach dem Zeichne
 
 ## Speichern
 
-- Gespeichert wird automatisch, wenige Sekunden nach dem letzten Strich.
+- Gespeichert wird automatisch in die geöffnete PDF selbst, wenige Sekunden nach dem letzten Strich und sofort beim Wechsel in ein anderes Programm (auch Text in einem noch offenen Feld).
 - Vor der ersten Änderung an einer fremden PDF landet das Original im Unterordner `Originale`.
 - Eigene Notizen liegen in `~/Notizblatt` (in den Einstellungen änderbar).
 - Klappt das Speichern nicht, zeigt das Programm das an und legt eine Sicherung ab.

@@ -60,6 +60,7 @@ public:
     SaveState saveState() const { return m_save; }
     QString saveError() const { return m_error; }
     void saveSoon();
+    void flush();                              // ohne die kurze Wartezeit speichern, im Hintergrund
     bool saveNow();                            // wartet, bis alles auf der Platte ist
     bool saveAs(const QString &path, QString *error);
     bool rename(const QString &newTitle, QString *error);
@@ -100,7 +101,7 @@ private:
     QTimer m_timer;
     SaveState m_save = Clean;
     QString m_error;
-    bool m_autosave = true, m_running = false, m_backupDone = false;
+    bool m_autosave = true, m_running = false, m_backupDone = false, m_warned = false;
     quint64 m_dirtyRev = 0, m_savedRev = 0;
     qint64 m_lastSaveMs = 0;
     Stamp m_stamp;
