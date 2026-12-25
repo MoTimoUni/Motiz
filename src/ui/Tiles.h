@@ -38,12 +38,15 @@ public:
         PagePtr page;
         double scale;
         int priority;
+        double paper = 1;           // Vergröberung des Papiermusters auf der endlosen Fläche
     };
     void want(const QVector<Want> &list);
 
     // Notizen einer Seite geändert (page ist der neue Stand)
     void updateItems(const PagePtr &page, const QRectF &dirty, double scale);
     void invalidatePage(quint64 id);
+    void drop(quint64 id, const QRectF &dirty); // Kacheln in diesem Bereich verwerfen, in jeder Zoomstufe
+    bool has(const TileKey &k) const { return m_tiles.contains(k); }
     // Nach Seitenoperationen: nur wirklich veränderte Seiten verwerfen, damit nichts flackert
     void syncPages(const QVector<PagePtr> &pages, double scale);
     void clear();
@@ -71,7 +74,7 @@ private:
         quint64 used = 0;
         bool pending = false;
     };
-    static QImage renderBase(const PageState &p, double scale, const QRect &dev);
+    static QImage renderBase(const PageState &p, double scale, const QRect &dev, double paper = 1);
     static QImage compose(const PageState &p, const QImage &base, double scale, const QRect &dev, bool allowRender);
     void finished(const TileKey &k, const PagePtr &page, double scale, int epoch, const QImage &base, const QImage &comp);
     void trim();

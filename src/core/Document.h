@@ -1,12 +1,14 @@
 #pragma once
 // Ein geöffnetes Dokument: Zustand, Undo/Redo und automatisches Speichern.
 
+#include "infinity/Sheet.h"
 #include "model/DocState.h"
 #include "pdf/PdfSource.h"
 
 #include <QDateTime>
 #include <QObject>
 #include <QTimer>
+#include <functional>
 
 struct WriteOptions;
 
@@ -46,6 +48,21 @@ public:
     void undo();
     void redo();
 
+    void raise(int page, const ItemList &l, bool front); // ganz nach vorn oder hinten
+
+    // --- Endlose Fläche (Infinity): Die einzige Seite zeigt die Umgebung der Ansicht
+    bool endless() const { return bool(m_sheet); }
+    const inf::World &world() const { return *m_state.world; }
+    inf::Sheet &sheet() { return *m_sheet; }
+    // Die Seite dorthin verlegen, sie bekommt eine neue Nummer. hold: diese Objekte einzeln zeigen, auch winzig klein
+    void lookAt(const inf::Frame &f, const QSet<quint64> &hold = {});
+    void noteView();                           // merkt sich viewNow
+    bool reveal(const QPainterPath &area);     // winzige Objekte darin einzeln auf die Seite legen
+    void setPaper(const Template &t);
+    void setPlaces(const QVector<inf::Place> &l);
+    std::function<inf::Frame()> viewNow;       // von der Zeichenfläche: was gerade zu sehen ist
+    const inf::Frame *savedView() const { return m_state.view.get(); }
+
     // --- Seiten
     void insertPages(int at, QVector<PagePtr> pages);
     void removePages(QVector<int> idx);
@@ -83,6 +100,8 @@ signals:
 
 private:
     void commit(DocState next);
+    DocState remembered() const;               // Zustand für Rückgängig
+    void openSheet();
     void restore(const DocState &to);
     void startSave();
     void finishSave(quint64 rev, const QByteArray &bytes, const QString &error, qint64 ms);
@@ -96,6 +115,8 @@ private:
     static Stamp stampOf(const QString &path);
 
     DocState m_state;
+    std::unique_ptr<inf::Sheet> m_sheet;       // nur auf der endlosen Fläche
+    QVector<PagePtr> m_left;                   // Seiten, die vielleicht noch jemand malt
     QString m_path;
     QVector<DocState> m_undo, m_redo;
     bool m_gesture = false, m_gestureChanged = false;

@@ -479,7 +479,7 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(10);
-    auto *grid = new QGridLayout;
+    auto *grid = m_grid = new QGridLayout;
     grid->setSpacing(4);
     for (int i = 0; i < Template::Count; ++i) {
         auto *b = new Tile(templateShort(Template::Kind(i)), {76, 92}, [this, i](QPainter &p, const QRectF &r, bool) {
@@ -491,6 +491,7 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
         });
         m_kind->add(b, i);
         grid->addWidget(b, i / 5, i % 5);
+        m_tiles << b;
     }
     v->addLayout(grid);
     // Papierfarben als Punkte auf dem freien Platz in der zweiten Reihe
@@ -566,6 +567,20 @@ void TemplatePicker::setTemplate(const Template &t)
     update();
 }
 
+void TemplatePicker::setEndless(bool on)
+{
+    int at = 0;
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        const bool fits = !on || i == Template::Blank || i == Template::Lined || i == Template::Grid || i == Template::Dots;
+        m_grid->removeWidget(m_tiles[i]);
+        m_tiles[i]->setVisible(fits);
+        if (fits) {
+            m_grid->addWidget(m_tiles[i], at / 5, at % 5);
+            ++at;
+        }
+    }
+}
+
 void TemplatePicker::mixPaper()
 {
     setTemplate(m_t); // bis zum Übernehmen gilt noch das alte Papier
@@ -596,8 +611,9 @@ PaperPanel::PaperPanel(QWidget *window) : PopupPanel(window, tr("Papier ändern"
     });
 }
 
-void PaperPanel::prepare(const Template &t, bool more)
+void PaperPanel::prepare(const Template &t, bool more, bool endless)
 {
+    m_tpl->setEndless(endless);
     m_tpl->setTemplate(t);
     m_all->setVisible(more);
 }

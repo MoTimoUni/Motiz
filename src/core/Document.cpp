@@ -87,6 +87,45 @@ Document::Document(DocState state, const QString &path, QObject *parent)
     m_stamp = stampOf(path);
     // Von uns angelegte oder schon einmal gesicherte Dateien brauchen keine Originalkopie
     m_backupDone = !m_state.primary || m_state.primary->createdByUs() || m_state.primary->touchedByUs();
+    openSheet();
+}
+
+void Document::openSheet()
+{
+    m_sheet.reset();
+    if (!m_state.world)
+        return;
+    m_state.primary.reset(); // geschrieben wird immer die ganze Fläche
+    // Ein anderes Programm oder ein älteres Motiz hat auf dem Überblick geschrieben: gehört ab jetzt dazu
+    if (!m_state.pages.isEmpty() && !m_state.pages[0]->items.isEmpty()) {
+        const inf::Overview o = inf::overview(*m_state.world);
+        const auto at = std::make_shared<const inf::Frame>(o.frame);
+        QVector<inf::Thing> l;
+        for (const ItemPtr &i : m_state.pages[0]->items)
+            l << inf::thing(transformed(*i, QTransform::fromTranslate(-o.size.width() / 2, -o.size.height() / 2)), at);
+        m_state.world = std::make_shared<const inf::World>(m_state.world->appended(l));
+    }
+    m_sheet = std::make_unique<inf::Sheet>(m_state.view ? *m_state.view : inf::Frame());
+    m_state.pages = {m_sheet->page(*m_state.world)};
+}
+
+// Die Seite der endlosen Fläche lässt sich jederzeit neu ausrechnen, ihre Objekte brauchen in den alten Ständen keinen Platz
+DocState Document::remembered() const
+{
+    if (!m_sheet)
+        return m_state;
+    DocState s = m_state;
+    PageState p = *s.pages.first();
+    p.items.clear();
+    p.endless.reset();
+    s.pages = {std::make_shared<const PageState>(std::move(p))};
+    return s;
+}
+
+void Document::noteView()
+{
+    if (m_sheet && viewNow)
+        m_state.view = std::make_shared<const inf::Frame>(viewNow());
 }
 
 Document::~Document() = default;
@@ -110,6 +149,7 @@ int Document::indexOf(quint64 id) const
 void Document::touch()
 {
     ++m_dirtyRev;
+    noteView(); // die Datei öffnet sich später dort, wo zuletzt etwas geändert wurde
     if (m_save != Saving) {
         m_save = Dirty;
         emit saveStateChanged();
@@ -122,7 +162,7 @@ void Document::commit(DocState next)
     if (m_gesture) {
         m_gestureChanged = true;
     } else {
-        m_undo << m_state;
+        m_undo << remembered();
         if (m_undo.size() > kUndoLimit)
             m_undo.removeFirst();
         m_redo.clear();
@@ -136,7 +176,7 @@ void Document::beginGesture()
         endGesture();
     m_gesture = true;
     m_gestureChanged = false;
-    m_gestureStart = m_state;
+    m_gestureStart = remembered();
 }
 
 void Document::endGesture()
@@ -156,6 +196,17 @@ void Document::endGesture()
 
 void Document::setItems(int i, const ItemList &items, const QRectF &dirty)
 {
+    if (m_sheet) {
+        DocState next = m_state;
+        next.world = std::make_shared<const inf::World>(m_sheet->edited(*m_state.world, m_state.pages[0]->items, items));
+        next.pages = {m_sheet->page(*next.world)};
+        commit(std::move(next));
+        emit itemsChanged(m_state.pages[0]->id, dirty);
+        if (!m_gesture)
+            emit undoChanged();
+        touch();
+        return;
+    }
     PageState p = *m_state.pages[i];
     p.items = items;
     DocState next = m_state;
@@ -175,6 +226,83 @@ void Document::addItems(int i, const ItemList &add)
     setItems(i, m_state.pages[i]->items + add, d);
 }
 
+void Document::raise(int i, const ItemList &l, bool front)
+{
+    QSet<const Item *> which;
+    QSet<quint64> ids;
+    QRectF d;
+    for (const ItemPtr &it : l) {
+        which << it.get();
+        ids << it->id;
+        d = d.united(it->bounds);
+    }
+    if (m_sheet) {
+        DocState next = m_state;
+        next.world = std::make_shared<const inf::World>(m_state.world->raised(ids, front));
+        next.pages = {m_sheet->page(*next.world)};
+        commit(std::move(next));
+        emit itemsChanged(m_state.pages[0]->id, d);
+        emit undoChanged();
+        touch();
+        return;
+    }
+    ItemList rest = m_state.pages[i]->items, moved;
+    rest.removeIf([&](const ItemPtr &it) {
+        const bool hit = which.contains(it.get());
+        if (hit)
+            moved << it;
+        return hit;
+    });
+    setItems(i, front ? rest + moved : moved + rest, d);
+}
+
+// ---------------------------------------------------------------- Endlose Fläche
+
+void Document::lookAt(const inf::Frame &f, const QSet<quint64> &hold)
+{
+    m_left << m_state.pages;
+    m_state.pages.clear();
+    m_sheet->moveTo(f);
+    m_sheet->hold(hold);
+    m_state.pages = {m_sheet->page(*m_state.world)};
+    for (qsizetype i = m_left.size() - 1; i >= 0; --i)
+        if (m_left[i].use_count() == 1)
+            inf::discard(m_left.takeAt(i));
+}
+
+bool Document::reveal(const QPainterPath &area)
+{
+    if (!m_sheet || !m_sheet->reveal(*m_state.world, area))
+        return false;
+    m_state.pages = {m_sheet->page(*m_state.world)};
+    return true;
+}
+
+void Document::setPaper(const Template &t)
+{
+    if (!m_sheet || m_state.world->paper == t)
+        return;
+    DocState next = m_state;
+    auto w = std::make_shared<inf::World>(*m_state.world);
+    w->paper = t;
+    next.world = w;
+    next.pages = {m_sheet->page(*w)};
+    apply(std::move(next));
+}
+
+void Document::setPlaces(const QVector<inf::Place> &l)
+{
+    if (!m_sheet || m_state.world->places == l)
+        return;
+    DocState next = m_state;
+    auto w = std::make_shared<inf::World>(*m_state.world);
+    w->places = l;
+    next.world = w;
+    commit(std::move(next));
+    emit undoChanged();
+    touch();
+}
+
 void Document::apply(DocState next)
 {
     commit(std::move(next));
@@ -183,9 +311,22 @@ void Document::apply(DocState next)
     touch();
 }
 
-void Document::restore(const DocState &to)
+void Document::restore(const DocState &toIn)
 {
     const DocState from = m_state;
+    DocState to = toIn;
+    if (m_sheet) { // dieselbe Stelle weiter anschauen, nur mit dem alten Inhalt
+        to.view = from.view;
+        const QRectF d = m_sheet->turned(*from.world, *to.world);
+        to.pages = {m_sheet->page(*to.world)};
+        if (from.world->paper == to.world->paper) {
+            m_state = to;
+            emit itemsChanged(to.pages[0]->id, d);
+            emit undoChanged();
+            touch();
+            return;
+        }
+    }
     m_state = to;
     bool same = from.pages.size() == to.pages.size(), marks = false;
     for (int i = 0; same && i < to.pages.size(); ++i) {
@@ -223,7 +364,7 @@ void Document::undo()
     endGesture();
     if (m_undo.isEmpty())
         return;
-    m_redo << m_state;
+    m_redo << remembered();
     restore(m_undo.takeLast());
 }
 
@@ -232,7 +373,7 @@ void Document::redo()
     endGesture();
     if (m_redo.isEmpty())
         return;
-    m_undo << m_state;
+    m_undo << remembered();
     restore(m_redo.takeLast());
 }
 
@@ -343,6 +484,8 @@ void Document::setExtension(const QVector<int> &idx, const Extension &e)
 
 void Document::setTemplate(const QVector<int> &idx, const Template &t)
 {
+    if (m_sheet)
+        return setPaper(t);
     DocState n = m_state;
     bool any = false;
     for (int i : idx) {
@@ -576,7 +719,11 @@ void Document::checkExternalChange()
     m_stamp = now;
     m_undo.clear();
     m_redo.clear();
+    const inf::FramePtr at = m_sheet ? m_sheet->frame() : nullptr;
     m_state = PdfSource::stateFor(src);
+    openSheet();
+    if (m_sheet && at)
+        lookAt(*at);
     emit structureChanged();
     emit undoChanged();
     emit notice(tr("Neue Fassung geladen: %1").arg(title()));

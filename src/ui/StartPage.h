@@ -28,6 +28,7 @@ public:
 
 signals:
     void newNote(int paper);              // Template::Kind
+    void newEndless();                    // Infinity
     void newNoteWithTemplate(QWidget *anchor);
     void openPdf();
     void openFile(const QString &path);

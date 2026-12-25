@@ -54,6 +54,7 @@ public:
     void setEdge(Edge e);
     static bool captions();
     void setCaptions(bool on);
+    void setShown(QWidget *w, bool on);   // einzelne Werkzeuge ausblenden
     void place();
     QMargins reserve() const;             // Platz, den das Papier am Rand frei lassen soll
 signals:

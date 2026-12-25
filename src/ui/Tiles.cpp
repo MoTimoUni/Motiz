@@ -63,6 +63,25 @@ static void paintClipSharp(QPainter &p, const Item &it, double scale, bool allow
 
 void TileRenderer::paintItems(QPainter &p, const PageState &page, const QRectF &area, double scale, bool allowRender)
 {
+    if (const Endless *e = page.endless.get()) {
+        // Tausende Objekte: erst grob aussortieren, und die Tupfer an der richtigen Stelle dazwischen
+        const float l = float(area.left()), t = float(area.top()), r = float(area.right()), b = float(area.bottom());
+        qsizetype k = 0;
+        const auto specks = [&](qsizetype upTo) {
+            for (; k < e->specks.size() && e->specks[k].before <= upTo; ++k)
+                if (const Endless::Speck &s = e->specks[k]; s.x < r && s.y < b && s.x + s.w > l && s.y + s.h > t)
+                    p.fillRect(QRectF(s.x, s.y, s.w, s.h), QColor::fromRgba(s.color));
+        };
+        for (qsizetype i = 0; i < page.items.size(); ++i) {
+            const Endless::Box &x = e->boxes[i];
+            if (x.l > r || x.t > b || x.r < l || x.b < t)
+                continue;
+            specks(i);
+            paintItem(p, *page.items[i]);
+        }
+        specks(page.items.size());
+        return;
+    }
     for (const ItemPtr &it : page.items) {
         if (!it->bounds.intersects(area))
             continue;
@@ -73,8 +92,85 @@ void TileRenderer::paintItems(QPainter &p, const PageState &page, const QRectF &
     }
 }
 
-QImage TileRenderer::renderBase(const PageState &pg, double scale, const QRect &dev)
+// Papier der endlosen Fläche. Jede Zoomstufe hat ihr eigenes Raster, das genau in das nächstgröbere passt;
+// die Zwischenlinien blenden beim Hineinzoomen langsam ein.
+static QImage endlessPaper(const PageState &pg, double scale, const QRect &dev, double coarse)
 {
+    static QMutex lock;
+    static QHash<QRgb, QImage> plain;
+    const Template &t = pg.tpl;
+    QImage img;
+    if (dev.size() == QSize(TileRenderer::kSize, TileRenderer::kSize)) {
+        QMutexLocker l(&lock);
+        QImage &one = plain[t.paper.rgb()];
+        if (one.isNull()) {
+            one = QImage(dev.size(), kPaperFormat);
+            one.fill(t.paper);
+        }
+        img = one;
+    } else {
+        img = QImage(dev.size(), kPaperFormat);
+        img.fill(t.paper);
+    }
+    const double least = t.effectiveSpacing() * coarse;
+    if (t.kind == Template::Blank || pg.endless->step <= 0 || !(least > 0))
+        return img;
+    double step = pg.endless->step;
+    step = std::ldexp(step, -int(std::floor(std::log2(step / least)))); // jetzt zwischen least und 2 * least
+    const double fresh = std::clamp(step / least - 1, 0.0, 1.0);
+    QPainter p(&img);
+    const auto each = [&](double knot, double from, double to, double gap, auto f) {
+        for (double i = std::ceil((from - knot) / gap); knot + i * gap <= to; ++i)
+            f(knot + i * gap, std::fmod(i, 2.0) != 0);
+    };
+    const QPointF k = pg.endless->knot;
+    const double x0 = dev.left() / scale, x1 = (dev.right() + 1) / scale, y0 = dev.top() / scale, y1 = (dev.bottom() + 1) / scale;
+    const bool dots = t.kind == Template::Dots;
+    const double px = scale * coarse, line = std::max(1.0, 0.45 * px), dot = std::max(1.6, 1.5 * px);
+    // step/2 wäre die nächste Stufe: Ihre Linien liegen genau in der Mitte und kommen mit wachsendem Abstand hervor
+    const auto shade = [&](bool half) {
+        QColor c = dots ? t.line.darker(112) : t.line;
+        c.setAlphaF(float(half ? fresh * fresh : 1.0));
+        return c;
+    };
+    const double gap = step / 2;
+    p.translate(-dev.topLeft());
+    if (dots) {
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        const double r = dot / 2;
+        each(k.y(), y0 - dot, y1 + dot, gap, [&](double y, bool hy) {
+            each(k.x(), x0 - dot, x1 + dot, gap, [&](double x, bool hx) {
+                if ((hx || hy) && fresh < 0.1)
+                    return;
+                p.setBrush(shade(hx || hy));
+                p.drawEllipse(QPointF(x * scale, y * scale), r, r);
+            });
+        });
+        return img;
+    }
+    const auto lines = [&](bool upright, bool half) {
+        each(upright ? k.x() : k.y(), (upright ? x0 : y0) - line, (upright ? x1 : y1) + line, gap, [&](double at, bool h) {
+            if (h != half)
+                return;
+            const double a = std::round(at * scale - line / 2); // auf ganze Bildpunkte, sonst wirken die Linien verschieden kräftig
+            p.fillRect(upright ? QRectF(a, dev.top(), std::round(line), dev.height()) : QRectF(dev.left(), a, dev.width(), std::round(line)), shade(half));
+        });
+    };
+    for (bool half : {true, false}) {
+        if (half && fresh < 0.05)
+            continue;
+        lines(false, half);
+        if (t.kind != Template::Lined)
+            lines(true, half);
+    }
+    return img;
+}
+
+QImage TileRenderer::renderBase(const PageState &pg, double scale, const QRect &dev, double paper)
+{
+    if (pg.endless)
+        return endlessPaper(pg, scale, dev, paper);
     QImage img;
     if (pg.src && !pg.blank) {
         img = pg.src->render(pg.srcPage, scale, dev, pg.rot);
@@ -97,11 +193,13 @@ QImage TileRenderer::compose(const PageState &pg, const QImage &base, double sca
 {
     const QRectF area(dev.x() / scale, dev.y() / scale, dev.width() / scale, dev.height() / scale);
     bool any = false;
-    for (const ItemPtr &it : pg.items)
-        if (it->bounds.intersects(area)) {
-            any = true;
-            break;
-        }
+    if (pg.endless) {
+        const auto in = [&](double l, double t, double r, double b) { return l < area.right() && t < area.bottom() && r > area.left() && b > area.top(); };
+        any = std::any_of(pg.endless->boxes.begin(), pg.endless->boxes.end(), [&](const Endless::Box &b) { return in(b.l, b.t, b.r, b.b); }) ||
+              std::any_of(pg.endless->specks.begin(), pg.endless->specks.end(), [&](const Endless::Speck &s) { return in(s.x, s.y, s.x + s.w, s.y + s.h); });
+    } else {
+        any = std::any_of(pg.items.begin(), pg.items.end(), [&](const ItemPtr &it) { return it->bounds.intersects(area); });
+    }
     if (!any)
         return base; // teilt sich den Speicher
     QImage out = base.copy();
@@ -160,7 +258,7 @@ void TileRenderer::want(const QVector<Want> &list)
         QPointer<TileRenderer> self(this);
         const TileKey key = w->key;
         const PagePtr page = w->page;
-        const double scale = w->scale;
+        const double scale = w->scale, paper = w->paper;
         m_pool.start([=] {
             bool go;
             {
@@ -170,7 +268,7 @@ void TileRenderer::want(const QVector<Want> &list)
             QImage base, comp;
             if (go) {
                 const QRect dev(key.x * kSize, key.y * kSize, kSize, kSize);
-                base = renderBase(*page, scale, dev);
+                base = renderBase(*page, scale, dev, paper);
                 comp = compose(*page, base, scale, dev, true);
             }
             QMutexLocker l(&shared->mutex);
@@ -196,7 +294,7 @@ void TileRenderer::finished(const TileKey &k, const PagePtr &page, double scale,
     Tile t;
     t.base = base;
     // Während des Renderns kann weitergeschrieben worden sein
-    t.comp = now == page || now->items == page->items
+    t.comp = now == page || (now->items == page->items && now->endless == page->endless)
                  ? comp
                  : compose(*now, base, scale, QRect(k.x * kSize, k.y * kSize, kSize, kSize), false);
     t.used = ++m_clock;
@@ -256,6 +354,14 @@ void TileRenderer::invalidatePage(quint64 id)
     m_current.remove(id);
     m_tiles.removeIf([id](const auto &it) { return it.key().page == id; });
     m_previews.remove(id);
+}
+
+void TileRenderer::drop(quint64 id, const QRectF &dirty)
+{
+    m_tiles.removeIf([&](const auto &it) {
+        const double s = it.key().zoom / 4096.0;
+        return it.key().page == id && QRectF(it.key().x * kSize / s, it.key().y * kSize / s, kSize / s, kSize / s).intersects(dirty);
+    });
 }
 
 void TileRenderer::syncPages(const QVector<PagePtr> &pages, double scale)

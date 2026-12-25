@@ -1208,7 +1208,7 @@ void paintOps(QPainter &p, const DrawOps &ops, double opacity, bool multiply)
                             im.setPixel(x, y, g.constScanLine(y)[x] ? solid.rgb() : 0);
                 }
                 QBrush b(im);
-                b.setTransform(QTransform::fromScale(kGrainScale, kGrainScale));
+                b.setTransform(QTransform::fromScale(kGrainScale, kGrainScale) * o.imageXf);
                 p.setRenderHint(QPainter::SmoothPixmapTransform);
                 p.fillPath(o.path, b);
             } else {
@@ -1346,6 +1346,104 @@ QVector<ItemPtr> eraseFromStroke(const Item &st, const QPointF &a, const QPointF
         it.pts = fitStroke(run, 0.05);
         out << finalize(std::move(it));
     }
+    return out;
+}
+
+QVector<Item> cutStroke(const Item &st, const QPointF &a, const QPointF &b, double radius, bool &changed)
+{
+    changed = false;
+    const int n = int(st.pts.size());
+    // Quer zählt auch die Breite des Strichs, längs nur der Radierer: Stark vergrößert bliebe sonst ein viel zu großes Loch
+    const double across = std::max(radius + st.width * 0.25, radius < st.width * 0.5 ? st.width * 0.5 : 0);
+    if (n == 1) {
+        changed = segDist(st.pts[0].pos(), a, b) <= across;
+        return {};
+    }
+    const auto pos = [&](int i) { return st.pts[i].pos(); };
+    const auto at = [&](double u) {
+        const int i = std::clamp(int(u), 0, n - 2);
+        const double t = u - i;
+        const QPointF q = t <= 0 ? pos(i) : t >= 1 ? pos(i + 1) : segment(i, n, pos).at(t);
+        return StrokePoint{float(q.x()), float(q.y()), float(st.pts[i].p + (st.pts[i + 1].p - st.pts[i].p) * t)};
+    };
+    // Nur in der Nähe des Radierers fein abtasten
+    struct Probe {
+        double u, along, away; // Stelle auf der Kurve, Weg bis dorthin, Abstand zum Radierer
+        bool gone = false;
+    };
+    QVector<Probe> l;
+    const QRectF area = QRectF(a, b).normalized().adjusted(-across - radius, -across - radius, across + radius, across + radius);
+    const double step = std::clamp(radius / 8, 1e-9, 0.3);
+    double along = 0;
+    l << Probe{0, 0, segDist(pos(0), a, b)};
+    for (int i = 0; i + 1 < n; ++i) {
+        const Bez s = segment(i, n, pos);
+        const double size = len(s.c1 - s.a) + len(s.c2 - s.c1) + len(s.b - s.c2);
+        const QRectF box = QRectF(QPointF(std::min({s.a.x(), s.c1.x(), s.c2.x(), s.b.x()}), std::min({s.a.y(), s.c1.y(), s.c2.y(), s.b.y()})),
+                                  QPointF(std::max({s.a.x(), s.c1.x(), s.c2.x(), s.b.x()}), std::max({s.a.y(), s.c1.y(), s.c2.y(), s.b.y()}))).adjusted(-1e-6, -1e-6, 1e-6, 1e-6);
+        const int k = box.intersects(area) ? std::clamp(int(std::ceil(size / step)), 2, 6000) : 1;
+        QPointF last = s.a;
+        for (int j = 1; j <= k; ++j) {
+            const QPointF q = j == k ? s.b : s.at(double(j) / k);
+            along += k == 1 ? size : len(q - last);
+            last = q;
+            l << Probe{i + double(j) / k, along, segDist(q, a, b)};
+        }
+    }
+    for (int j = 0; j < l.size(); ++j) {
+        const double d = l[j].away;
+        const bool nearest = d <= across && (j == 0 || d <= l[j - 1].away) && (j + 1 == l.size() || d <= l[j + 1].away);
+        if (d > radius && !nearest)
+            continue;
+        changed = l[j].gone = true;
+        if (!nearest)
+            continue;
+        for (int i = j - 1; i >= 0 && l[j].along - l[i].along <= radius; --i)
+            l[i].gone = true;
+        for (int i = j + 1; i < l.size() && l[i].along - l[j].along <= radius; ++i)
+            l[i].gone = true;
+    }
+    QVector<Item> out;
+    if (!changed)
+        return out;
+    const auto keep = [&](const Probe &from, const Probe &to) {
+        if (to.along - from.along < step / 2)
+            return;
+        QVector<StrokePoint> p{at(from.u)};
+        const int first = int(std::floor(from.u)) + 1, end = int(std::ceil(to.u)) - 1;
+        const auto between = [&](double u, double v) { // angeschnittenes Stück: Zwischenpunkte halten die Kurve in ihrer Form
+            for (double t : {0.25, 0.5, 0.75})
+                p << at(u + (v - u) * t);
+        };
+        if (from.u != std::floor(from.u))
+            between(from.u, std::min<double>(first, to.u));
+        for (int i = first; i <= end; ++i)
+            p << st.pts[i];
+        if (to.u != std::floor(to.u) && end >= first)
+            between(end, to.u);
+        else if (to.u != std::floor(to.u) && from.u == std::floor(from.u))
+            between(from.u, to.u);
+        p << at(to.u);
+        Item it = st;
+        it.id = newItemId();
+        it.pts.clear();
+        for (const StrokePoint &q : std::as_const(p))
+            if (it.pts.isEmpty() || !(q.x == it.pts.last().x && q.y == it.pts.last().y))
+                it.pts << q;
+        if (it.pts.size() > 1)
+            out << it;
+    };
+    int from = -1;
+    for (int j = 0; j < l.size(); ++j) {
+        if (!l[j].gone && from < 0)
+            from = j;
+        if (l[j].gone && from >= 0) {
+            keep(l[from], l[j - 1]);
+            from = -1;
+        }
+    }
+    if (from >= 0)
+        keep(l[from], l.last());
     return out;
 }
 

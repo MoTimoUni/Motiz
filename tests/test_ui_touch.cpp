@@ -35,7 +35,7 @@ private slots:
     {
         Ui u;
         // Wischen über die Papiere legt nichts an, antippen schon
-        QWidget *paper = u.find("paper-4");
+        QWidget *paper = u.find("paper-8"); // liegt auch nach dem Wischen noch im Bild
         QVERIFY(paper);
         u.w->resize(720, 900);
         QTest::qWait(30);
@@ -45,7 +45,7 @@ private slots:
         QTest::qWait(500);
         u.touchTap(u.mid(paper));
         QTRY_COMPARE(u.w->documentCount(), 1);
-        QCOMPARE(int(u.d()->page(0).tpl.kind), 4);
+        QCOMPARE(int(u.d()->page(0).tpl.kind), int(Template::Cornell));
         // Finger rollt, ohne zu malen
         u.touchDrag(u.c()->mapTo(u.w.get(), QPoint(300, 500)), u.c()->mapTo(u.w.get(), QPoint(300, 300)));
         QCOMPARE(u.items(), 0);

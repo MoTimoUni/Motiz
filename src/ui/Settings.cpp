@@ -338,6 +338,7 @@ void Settings::help(QVBoxLayout *v, Updater *updates)
         {"hand", tr("Objekte antippen"), tr("Beim Schieben und mit dem Formwerkzeug wählt ein Tipp aus: dann verschieben oder an den Griffen vergrößern. Ein Doppelklick ändert den Text.")},
         {"textbigger", tr("Schrift ändern"), tr("Text oder beschriftete Form antippen, dann „Kleiner“ und „Größer“. Das geht auch beim Tippen. Passt der Text nicht mehr hinein, wächst die Form mit.")},
         {"image", tr("Bilder und PDFs einfügen"), tr("Aus dem Dateimanager auf das Papier ziehen oder kopieren und mit Strg+V einfügen. Nach dem Antippen blendet „Zuschneiden“ die Ränder aus.")},
+        {"infinity", "Infinity", tr("Endlose Fläche ohne Seiten: Mit zwei Fingern oder dem Mausrad geht es beliebig weit hinein und hinaus. Unten holt „Alles zeigen“ dich zurück.")},
         {"grid", tr("Seiten sortieren"), tr("In der Seitenleiste oder Übersicht eine Seite halten und an ihren neuen Platz ziehen.")},
     };
     for (const auto &r : rows)

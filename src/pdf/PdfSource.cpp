@@ -3,6 +3,7 @@
 #include "Fz.h"
 #include "PdfPrepare.h"
 #include "core/Language.h"
+#include "infinity/World.h"
 
 #include <QMutexLocker>
 #include <cmath>
@@ -119,6 +120,8 @@ std::shared_ptr<PdfSource> PdfSource::open(const QByteArray &data, const QString
         s->m_createdByUs = pdf_to_bool(c, pdf_dict_gets(c, root, "NBCreated"));
         s->m_touchedByUs = pdf_to_bool(c, pdf_dict_gets(c, root, "NBTouched"));
         s->m_signed = pdf_to_int(c, pdf_dict_gets(c, pdf_dict_get(c, root, PDF_NAME(AcroForm)), "SigFlags")) & 1;
+        if (pdf_count_pages(c, s->m_doc) == 1)
+            s->readWorld(pdf_dict_gets(c, pdf_lookup_page_obj(c, s->m_doc, 0), "NBWorld"));
         preparePdf(c, s->m_doc, s->m_pages);
     }, error);
     if (needPw) {
@@ -134,6 +137,35 @@ std::shared_ptr<PdfSource> PdfSource::open(const QByteArray &data, const QString
     return s;
 }
 
+void PdfSource::readWorld(pdf_obj *d)
+{
+    fz_context *c = ctx();
+    if (!pdf_is_dict(c, d) || pdf_to_int(c, pdf_dict_gets(c, d, "V")) != 1)
+        return;
+    const auto stream = [&](pdf_obj *o) {
+        QByteArray r;
+        fz_buffer *b = nullptr;
+        if (guarded(c, [&] { b = pdf_load_stream(c, o); })) {
+            r = toBytes(c, b);
+            fz_drop_buffer(c, b);
+        }
+        return r;
+    };
+    inf::Stored all;
+    all.head = stream(pdf_dict_gets(c, d, "M"));
+    pdf_obj *chunks = pdf_dict_gets(c, d, "C"), *blobs = pdf_dict_gets(c, d, "B");
+    for (int i = 0; i < pdf_array_len(c, chunks); ++i)
+        all.chunks << stream(pdf_array_get(c, chunks, i));
+    for (int i = 0; i + 1 < pdf_array_len(c, blobs); i += 2) {
+        size_t n = 0;
+        const char *name = pdf_to_string(c, pdf_array_get(c, blobs, i), &n);
+        all.blobs.insert(QByteArray(name, qsizetype(n)), stream(pdf_array_get(c, blobs, i + 1)));
+    }
+    inf::Frame view;
+    m_world = inf::unpack(all, view);
+    m_view = std::make_shared<const inf::Frame>(view);
+}
+
 PdfSource::~PdfSource()
 {
     fz_context *c = ctx();
@@ -147,6 +179,8 @@ DocState PdfSource::stateFor(const std::shared_ptr<PdfSource> &src)
 {
     DocState st;
     st.primary = src;
+    st.world = src->m_world;
+    st.view = src->m_view;
     st.pages.reserve(src->pageCount());
     for (int i = 0; i < src->pageCount(); ++i) {
         const PdfPageInfo &in = src->info(i);

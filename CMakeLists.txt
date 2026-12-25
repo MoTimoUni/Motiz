@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Motiz VERSION 1.1.4 LANGUAGES CXX)
+project(Motiz VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,7 +29,7 @@ else()
   find_library(MUPDF_LIB mupdf REQUIRED)
 endif()
 
-file(GLOB CORE_SRC CONFIGURE_DEPENDS src/model/*.cpp src/model/*.h src/pdf/*.cpp src/pdf/*.h src/core/*.cpp src/core/*.h)
+file(GLOB CORE_SRC CONFIGURE_DEPENDS src/model/*.cpp src/model/*.h src/pdf/*.cpp src/pdf/*.h src/core/*.cpp src/core/*.h src/infinity/*.cpp src/infinity/*.h)
 add_library(core STATIC ${CORE_SRC})
 target_include_directories(core PUBLIC src)
 target_link_libraries(core PUBLIC Qt6::Core Qt6::Gui ${MUPDF_LIB})

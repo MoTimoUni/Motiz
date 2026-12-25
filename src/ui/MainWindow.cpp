@@ -169,6 +169,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
         m_tools->changed();
         newNote();
     });
+    connect(m_start, &StartPage::newEndless, this, [this] { newEndless(); });
     connect(m_start, &StartPage::newNoteWithTemplate, this, [this](QWidget *a) {
         m_pagePanel->prepare(true);
         m_pagePanel->popup(a);
@@ -402,6 +403,7 @@ void MainWindow::buildPill()
         b->setSize(52, 24);
         connect(b, &QAbstractButton::clicked, this, f);
         l->addWidget(b);
+        return b;
     };
     const auto text = [&](const std::function<void()> &f, const char *name) {
         auto *b = new TextButton("0", TextButton::Plain);
@@ -412,14 +414,19 @@ void MainWindow::buildPill()
         l->addWidget(b);
         return b;
     };
-    icon("grid", tr("Seitenübersicht"), [this] { showOverview(); });
-    icon("left", tr("Vorige Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() - 1); });
+    m_pageParts << icon("grid", tr("Seitenübersicht"), [this] { showOverview(); });
+    m_pageParts << icon("left", tr("Vorige Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() - 1); });
     m_pageBtn = text([this] {
         m_jump->prepare();
         m_jump->popup(m_pageBtn);
     }, "pill-page");
-    icon("right", tr("Nächste Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() + 1); });
+    m_pageParts << m_pageBtn << icon("right", tr("Nächste Seite"), [this] { m_canvas->goToPage(m_canvas->currentPage() + 1); });
+    m_fitAll = icon("fitall", tr("Alles zeigen"), [this] { m_canvas->showAll(); });
+    m_fitAll->setObjectName("pill-all");
+    m_fitAll->hide();
     m_zoomBtn = text([this] {
+        if (endless())
+            return placesMenu();
         m_zoom->prepare();
         m_zoom->popup(m_zoomBtn);
     }, "pill-zoom");
@@ -476,12 +483,15 @@ void MainWindow::buildShortcuts()
     key(QKeySequence("Ctrl+0"), [this] { m_canvas->fitWidth(); });
     key(QKeySequence(Qt::Key_PageDown), [this] { m_canvas->goToPage(m_canvas->currentPage() + 1); }, true);
     key(QKeySequence(Qt::Key_PageUp), [this] { m_canvas->goToPage(m_canvas->currentPage() - 1); }, true);
-    key(QKeySequence("Ctrl+Home"), [this] { m_canvas->goToPage(0); }, true);
+    key(QKeySequence("Ctrl+Home"), [this] { endless() ? m_canvas->flyTo(inf::Frame()) : m_canvas->goToPage(0); }, true);
     key(QKeySequence("Ctrl+End"), [this] { if (current()) m_canvas->goToPage(current()->pageCount() - 1); }, true);
     const QPair<const char *, Tool> tools[] = {{"P", Tool::Pen}, {"E", Tool::Eraser}, {"L", Tool::Select}, {"H", Tool::Hand},
                                                {"F", Tool::Shape}, {"T", Tool::Text}, {"M", Tool::TextMark}, {"A", Tool::Snip}};
     for (const auto &t : tools)
-        key(QKeySequence(t.first), [this, x = t.second] { m_tools->setTool(x); }, true);
+        key(QKeySequence(t.first), [this, x = t.second] {
+            if (!endless() || (x != Tool::TextMark && x != Tool::Snip)) // die brauchen gedruckte Seiten
+                m_tools->setTool(x);
+        }, true);
     for (int i = 0; i < 9; ++i)
         key(QKeySequence(Qt::Key_1 + i), [this, i] { m_tools->selectPen(i); }, true);
 }
@@ -539,7 +549,7 @@ void MainWindow::setFocusMode(bool on)
         toggleFullscreen();
     }
     m_header->setVisible(!on);
-    m_side->setVisible(!on && m_sideOpen);
+    m_side->setVisible(!on && (endless() ? m_seek : m_sideOpen));
     m_pill->setVisible(!on);
     m_leave->setVisible(on);
     m_leave->raise();
@@ -618,7 +628,7 @@ void MainWindow::goFull(bool on)
 
 void MainWindow::showOverview()
 {
-    if (!inDocument())
+    if (!inDocument() || endless())
         return;
     m_canvas->finishEditing();
     m_overview->setGeometry(centralWidget()->rect());
@@ -640,7 +650,7 @@ void MainWindow::refreshPageInfo()
 {
     Document *d = current();
     const int n = d ? d->pageCount() : 0, p = m_canvas->currentPage();
-    const QString page = n ? tr("%1 / %2").arg(p + 1).arg(n) : QString(), zoom = tr("%1 %").arg(qRound(m_canvas->zoomPercent()));
+    const QString page = n ? tr("%1 / %2").arg(p + 1).arg(n) : QString(), zoom = endless() ? m_canvas->zoomText() : tr("%1 %").arg(qRound(m_canvas->zoomPercent()));
     if (page != m_pageBtn->text() || zoom != m_zoomBtn->text()) {
         const bool wider = page.size() != m_pageBtn->text().size() || zoom.size() != m_zoomBtn->text().size();
         m_pageBtn->setText(page);
@@ -721,13 +731,13 @@ void MainWindow::switchTo(int i)
         m_cur = i;
     }
     m_stack->setCurrentIndex(1);
-    arrangeHeader();
+    arrangeKind();
     m_home->setOn(false);
     refreshTabs();
     if (!same) {
         m_canvas->setDocument(m_docs[i].doc.get());
         m_side->setDocument(m_docs[i].doc.get());
-        if (m_docs[i].view.scale > 0)
+        if (m_docs[i].view.scale > 0 && !endless()) // die endlose Fläche merkt sich ihre Stelle selbst
             m_canvas->setView(m_docs[i].view);
     }
     m_docs[i].doc->checkExternalChange();
@@ -757,8 +767,10 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
     switchTo(int(m_docs.size()) - 1);
     // Startansicht immer auf Seitenbreite
     centralWidget()->layout()->activate();
-    m_canvas->fitWidth();
-    m_canvas->goToPage(0);
+    if (!d->endless()) { // dort geht es an der letzten Stelle weiter
+        m_canvas->fitWidth();
+        m_canvas->goToPage(0);
+    }
 #ifdef Q_OS_WASM
     askRelink();
 #endif
@@ -803,11 +815,11 @@ void MainWindow::askLibrary(const std::function<void()> &then)
         ->setObjectName("ask-library");
 }
 
-void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted)
+void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted, bool endless)
 {
     if (!paths::libraryChosen()) {
         const auto copy = tpl ? std::make_shared<PageState>(*tpl) : nullptr;
-        return askLibrary([=, this] { newNote(copy.get(), count, paths::library()); });
+        return askLibrary([=, this] { newNote(copy.get(), count, paths::library(), endless); });
     }
     DocState st;
     PageState p;
@@ -821,9 +833,19 @@ void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted)
             s.paper = 0;
         p.size = s.sizePt();
     }
-    for (int i = 0; i < std::max(1, count); ++i) {
+    for (int i = 0; !endless && i < std::max(1, count); ++i) {
         p.id = newPageId();
         st.pages << std::make_shared<const PageState>(p);
+    }
+    if (endless) {
+        auto w = std::make_shared<inf::World>();
+        w->created = QDateTime::currentSecsSinceEpoch();
+        const QByteArray last = QSettings().value("infinity/paper").toByteArray();
+        if (!last.isEmpty())
+            w->paper = Template::fromJson(last);
+        else
+            w->paper.kind = Template::Dots; // so sieht man, wie schnell es hinein und hinaus geht
+        st.world = w;
     }
     // Aus einem Dokument heraus sieht man nicht, was auf der Startseite offen war: dann nicht nach pCloud
     const bool cloud = m_start->tab() == 2 && !inDocument();
@@ -831,7 +853,7 @@ void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted)
     QString path;
     // Name darf auch mit noch nicht gespeicherten Notizen nicht kollidieren
     for (int k = 1;; ++k) {
-        path = paths::freeName(folder + "/" + tr("Notiz %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm")) +
+        path = paths::freeName(folder + "/" + (endless ? QStringLiteral("Infinity %1") : tr("Notiz %1")).arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm")) +
                                (k > 1 ? QStringLiteral(" (%1)").arg(k) : QString()) + ".pdf");
         if (std::none_of(m_docs.begin(), m_docs.end(), [&](const Tab &t) { return t.doc->path() == path; }))
             break;
@@ -841,6 +863,10 @@ void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted)
         toast(tr("Diese Notiz liegt in: %1").arg(shortPath(folder)));
     if (m_tools->tool() != Tool::Pen)
         m_tools->setTool(Tool::Pen);
+    if (const int n = QSettings().value("hint/endless").toInt(); endless && n < 2) {
+        QSettings().setValue("hint/endless", n + 1);
+        toast(tr("Hier gibt es keinen Rand: Zoome mit zwei Fingern oder dem Mausrad so weit hinein und hinaus, wie du willst."), 7000);
+    }
 }
 
 void MainWindow::loadAsync(const QString &path, const QString &password, const std::function<void(std::shared_ptr<PdfSource>, int, QString)> &done)
@@ -909,6 +935,10 @@ void MainWindow::showHit()
     if (m_goal.needle.isEmpty() || !current() || current()->path() != m_goal.path)
         return;
     const auto g = std::exchange(m_goal, {});
+    if (endless()) {
+        showSide(true);
+        return m_side->find(g.needle, 0, g.nth);
+    }
     m_canvas->goToPage(std::min(g.page, current()->pageCount() - 1));
     showSide(true);
     m_side->find(g.needle, g.page, g.nth);
@@ -997,6 +1027,13 @@ void MainWindow::trigger(const QString &a)
     Document *d = current();
     if (a == "fullscreen") return toggleFullscreen();
     if (!d || m_stack->currentIndex() == 0) return;
+    if (d->endless()) {
+        if (a == "overview") return m_canvas->showAll();
+        if (a == "bookmark") return rememberPlace();
+        if (a == "search" && m_seek) return showSide(false);
+        if (a == "addpage" || a == "extend" || a == "snip" || a == "mark")
+            return toast(tr("Infinity hat keine Seiten: Die Fläche geht in jede Richtung weiter."));
+    }
     // Felder gehen an der Leiste auf; ist sie ausgeblendet, am Schnellkreis
     const auto at = [this](PopupPanel *p) {
         if (m_dock->isVisible())
@@ -1063,7 +1100,7 @@ void MainWindow::removePages(const QVector<int> &p)
 void MainWindow::addPages(const PageState &tpl, int count, int where)
 {
     Document *d = current();
-    if (!d)
+    if (!d || d->endless())
         return;
     QVector<PagePtr> l;
     for (int i = 0; i < count; ++i) {
@@ -1115,6 +1152,10 @@ bool MainWindow::preparePaper(const QVector<int> &pages)
 {
     const Document *d = current();
     m_paperPages.clear();
+    if (endless()) {
+        m_paperPanel->prepare(d->world().paper, false, true);
+        return true;
+    }
     int blank = 0;
     for (int i = 0; d && i < d->pageCount(); ++i)
         blank += d->page(i).blank;
@@ -1130,6 +1171,10 @@ bool MainWindow::preparePaper(const QVector<int> &pages)
 void MainWindow::setPaper(const Template &t, bool everywhere)
 {
     Document *d = current();
+    if (endless()) {
+        d->setPaper(t);
+        return QSettings().setValue("infinity/paper", t.toJson());
+    }
     QVector<int> pages;
     for (int i = 0; d && i < d->pageCount(); ++i)
         if (d->page(i).blank && (everywhere || m_paperPages.contains(d->page(i).id)))
@@ -1320,10 +1365,12 @@ void MainWindow::askPdf(const QString &file, std::optional<QPointF> at)
     const QString name = QFileInfo(file).completeBaseName();
     const int page = at ? m_canvas->pageUnder(*at) : m_canvas->currentPage();
     const QPoint pos = m_canvas->mapTo(centralWidget(), at ? at->toPoint() : m_canvas->rect().center());
-    Menu::openAt(this, pos,
-                 {{"external", tr("Öffnen"), [=, this] { openPath(file); }},
-                  {"pages", tr("Seiten einfügen"), [=, this] { insertPdfPages(file, page + 1); }},
-                  {"pdf", tr("Als Bild auf die Seite"), [=, this] { placePdf(file, at); }}},
+    QVector<MenuItem> l{{"external", tr("Öffnen"), [=, this] { openPath(file); }},
+                        {"pages", tr("Seiten einfügen"), [=, this] { insertPdfPages(file, page + 1); }},
+                        {"pdf", endless() ? tr("Als Bild einfügen") : tr("Als Bild auf die Seite"), [=, this] { placePdf(file, at); }}};
+    if (endless())
+        l.removeAt(1);
+    Menu::openAt(this, pos, l,
                  name.size() > 34 ? name.left(32) + QStringLiteral(" …") : name);
 }
 
@@ -1435,10 +1482,12 @@ void MainWindow::exportImages()
         return;
     QVector<QPair<int, PagePtr>> pages;
     for (int i : targetPages())
-        pages << qMakePair(i, d->state().pages[i]);
+        pages << qMakePair(i, sheet(i));
+    const bool single = d->endless(); // ohne Seitenzahl im Namen
+    const double res = single ? 5 : 200 / 72.0; // in der endlosen Fläche stecken mehr Einzelheiten
     const QString title = d->title();
 #ifdef Q_OS_WASM
-    const auto fileName = [title](int page) { return tr("%1 Seite %2").arg(title).arg(page + 1) + ".png"; };
+    const auto fileName = [title, single](int page) { return (single ? title : tr("%1 Seite %2").arg(title).arg(page + 1)) + ".png"; };
     const bool many = pages.size() > 1;
     return web::askWhere(fileName(pages.first().first), "image/png", many, [=, self = QPointer<MainWindow>(this)](int place, const QString &chosen) {
         const auto failed = std::make_shared<int>(0), left = std::make_shared<int>(int(pages.size()));
@@ -1446,7 +1495,7 @@ void MainWindow::exportImages()
             QByteArray png;
             QBuffer b(&png);
             b.open(QIODevice::WriteOnly);
-            TileRenderer::renderPage(*p.second, 200 / 72.0).save(&b, "PNG");
+            TileRenderer::renderPage(*p.second, res).save(&b, "PNG");
             web::put(place, many ? fileName(p.first) : chosen, png, "image/png", [=](bool ok) {
                 *failed += !ok;
                 if (--*left == 0 && self)
@@ -1458,10 +1507,12 @@ void MainWindow::exportImages()
     FilePicker::choose(this, FilePicker::Folder, tr("Als Bild speichern in"), QFileInfo(d->path()).path(), [=, this](const QString &dir) {
         int n = 0;
         for (const auto &p : pages)
-            n += TileRenderer::renderPage(*p.second, 200 / 72.0).save(paths::freeName(dir + "/" + tr("%1 Seite %2").arg(title).arg(p.first + 1) + ".png"));
+            n += TileRenderer::renderPage(*p.second, res).save(paths::freeName(dir + "/" + (single ? title : tr("%1 Seite %2").arg(title).arg(p.first + 1)) + ".png"));
         toast(n == 1 ? tr("Bild gespeichert") : tr("%1 Bilder gespeichert").arg(n));
     });
 }
+
+PagePtr MainWindow::sheet(int page) const { return endless() ? inf::overviewPage(current()->world()) : current()->state().pages[page]; }
 
 void MainWindow::printDocument()
 {
@@ -1494,12 +1545,13 @@ void MainWindow::printDocument()
     const int a = range ? std::max(1, pr.fromPage()) : 1, b = range ? pr.toPage() : d->pageCount();
     QPainter p;
     for (int i = a - 1; i < std::min(b, d->pageCount()); ++i) {
-        const QSizeF s = d->page(i).rect().size();
+        const PagePtr page = sheet(i);
+        const QSizeF s = page->rect().size();
         pr.setPageOrientation(s.width() > s.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
         if (i == a - 1 ? !p.begin(&pr) : !pr.newPage())
             break;
         const QRectF full = pr.pageLayout().fullRectPixels(pr.resolution());
-        const QImage img = TileRenderer::renderPage(d->page(i), 300 / 72.0);
+        const QImage img = TileRenderer::renderPage(*page, 300 / 72.0);
         const QSizeF t = QSizeF(img.size()).scaled(full.size(), Qt::KeepAspectRatio);
         p.drawImage(QRectF(QPointF((full.width() - t.width()) / 2, (full.height() - t.height()) / 2), t), img);
     }
@@ -1551,7 +1603,10 @@ void MainWindow::openSettings(int page)
 
 void MainWindow::newMenu(QWidget *a)
 {
+    MenuItem endless{"infinity", "Infinity", [this] { newEndless(); }};
+    endless.sub = tr("Endlose Fläche ohne Seiten");
     Menu::open(a, {{"addpage", tr("Neue Notiz"), [this] { newNote(); }},
+                   endless,
                    {"template", tr("Neue Notiz mit Vorlage"), [this, a] {
                         // auch aus einem offenen Dokument heraus eine eigene Notiz
                         showStart();
@@ -1563,6 +1618,19 @@ void MainWindow::newMenu(QWidget *a)
 
 void MainWindow::insertMenu()
 {
+    if (endless()) {
+        Menu::open(m_insert, {{"image", tr("Bild"), [this] { insertImageDialog(); }},
+                              {"table", tr("Tabelle"), [this] { m_tablePanel->popup(m_insert); }},
+                              {"pdf", tr("PDF als Bild"), [this] { insertPdfObjectDialog(); }},
+                              {"template", tr("Papier"), [this] {
+                                   preparePaper({});
+                                   m_paperPanel->popup(m_insert);
+                               }},
+                              {"bookmark", tr("Stelle merken"), [this] { rememberPlace(); }},
+                              {"paste", tr("Einfügen"), [this] { m_canvas->paste(); }}},
+                   tr("Einfügen"), 3);
+        return;
+    }
     Menu::open(m_insert, {{"addpage", tr("Neue Seite"), [this] { showPagePanel(m_insert); }},
                           {"sidenote", tr("Notizplatz"), [this] { m_extendPanel->popup(m_insert); }},
                           {"table", tr("Tabelle"), [this] { m_tablePanel->popup(m_insert); }},
@@ -1712,7 +1780,19 @@ void MainWindow::mainMenu()
 {
     const bool doc = inDocument();
     QVector<MenuItem> l;
-    if (doc)
+    if (doc && endless())
+        l << MenuItem{"rename", tr("Umbenennen"), [this] { renameDialog(); }}
+          << MenuItem{"share", tr("Teilen und drucken"), {}, true, false, false,
+                      {{"exportpdf", tr("Überblick als PDF speichern"), [this] { exportPdf(true); }, true, false, false, {}, tr("Eine Seite, die alles zeigt")},
+                       {"copy", tr("Kopie speichern"), [this] { exportPdf(false); }, true, false, false, {}, tr("Bleibt bearbeitbar und endlos")},
+                       {"image", tr("Als Bild speichern"), [this] { exportImages(); }},
+                       {"print", tr("Drucken"), [this] { printDocument(); }}}}
+          << MenuItem{"template", tr("Papier ändern"), [this] {
+                 preparePaper({});
+                 m_paperPanel->popup(m_menuBtn);
+             }}
+          << MenuItem{};
+    else if (doc)
         l << MenuItem{"rename", tr("Umbenennen"), [this] { renameDialog(); }}
           << MenuItem{"share", tr("Teilen und drucken"), {}, true, false, false,
                       {{"exportpdf", tr("Geflattete PDF speichern"), [this] { exportPdf(true); }, true, false, false, {}, tr("Notizen fest eingerechnet, zum Abgeben")},
@@ -1832,6 +1912,16 @@ void MainWindow::contextMenu(const QPoint &pos)
           << MenuItem{"cut", tr("Ausschneiden"), [this] { m_canvas->cutSelection(); }}
           << MenuItem{"duplicate", tr("Duplizieren"), [this] { m_canvas->duplicateSelection(); }}
           << MenuItem{"trash", tr("Löschen"), [this] { m_canvas->deleteSelection(); }};
+    else if (endless())
+        l << MenuItem{"paste", tr("Einfügen"), [this] { m_canvas->paste(); }}
+          << MenuItem{"selectall", tr("Alles auswählen"), [this] { m_canvas->selectAll(); }}
+          << MenuItem{"image", tr("Bild"), [this] { insertImageDialog(); }}
+          << MenuItem{"template", tr("Papier"), [this, at] {
+                 preparePaper({});
+                 m_paperPanel->popupAt(at);
+             }}
+          << MenuItem{"bookmark", tr("Stelle merken"), [this] { rememberPlace(); }}
+          << MenuItem{"fitall", m_canvas->showsAll() ? tr("Zurück zur Stelle") : tr("Alles zeigen"), [this] { m_canvas->showAll(); }};
     else
         l << MenuItem{"paste", tr("Einfügen"), [this] { m_canvas->paste(); }}
           << MenuItem{"selectall", tr("Alles auswählen"), [this] {
@@ -1858,14 +1948,14 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     QMainWindow::resizeEvent(e);
     PopupPanel::closeCurrent();
     // Auf schmalen Fenstern (Hochformat) die Seitenleiste einklappen
-    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && m_sideOpen)
+    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && (endless() ? m_seek : m_sideOpen))
         showSide(false);
     arrangeHeader();
 }
 
 void MainWindow::showSide(bool on)
 {
-    m_sideOpen = on;
+    (endless() ? m_seek : m_sideOpen) = on;
     m_side->setVisible(on && !m_focus);
     refreshSideButton();
 }
@@ -1880,10 +1970,64 @@ void MainWindow::refreshSideButton()
 void MainWindow::arrangeHeader()
 {
     const bool doc = m_stack->currentIndex() == 1, room = width() >= 800; // beides steht auch im Menü und in der Seitenleiste
-    m_sideBtn->setVisible(doc || width() >= StartPage::kNarrow); // im Hochformat steht die Leiste der Startseite oben
+    m_sideBtn->setVisible(doc ? !endless() : width() >= StartPage::kNarrow); // im Hochformat steht die Leiste der Startseite oben
     refreshSideButton();
     m_searchBtn->setVisible(doc && room);
     m_focusBtn->setVisible(doc && room);
+}
+
+void MainWindow::arrangeKind()
+{
+    const bool e = endless();
+    for (QWidget *w : std::as_const(m_pageParts))
+        w->setVisible(!e);
+    m_fitAll->setVisible(e);
+    m_seek = false;
+    m_side->setEndless(e);
+    m_side->setVisible(!e && m_sideOpen && !m_focus);
+    m_dock->setShown(m_toolButtons[int(Tool::TextMark)], !e);
+    if (e && (m_tools->tool() == Tool::TextMark || m_tools->tool() == Tool::Snip))
+        m_tools->setTool(Tool::Pen);
+    arrangeHeader();
+}
+
+void MainWindow::placesMenu()
+{
+    const QVector<inf::Place> places = current()->world().places;
+    QVector<MenuItem> l{{"fitall", m_canvas->showsAll() ? tr("Zurück zur Stelle") : tr("Alles zeigen"), [this] { m_canvas->showAll(); }},
+                        {"home", tr("Zum Anfang"), [this] { m_canvas->flyTo(inf::Frame()); }},
+                        {"bookmark", tr("Stelle merken"), [this] { rememberPlace(); }}};
+    if (!places.isEmpty())
+        l << MenuItem{};
+    QVector<MenuItem> gone;
+    for (int i = 0; i < places.size(); ++i) {
+        l << MenuItem{"bookmarked", places[i].name, [this, at = places[i].at] { m_canvas->flyTo(at); }};
+        gone << MenuItem{"trash", places[i].name, [this, p = places[i]] {
+            Document *d = current();
+            QVector<inf::Place> rest = d->world().places;
+            rest.removeOne(p);
+            d->setPlaces(rest);
+            toastUndo(tr("Stelle vergessen: %1").arg(p.name));
+        }};
+    }
+    if (!gone.isEmpty())
+        l << MenuItem{} << MenuItem{"trash", tr("Stelle vergessen"), {}, true, false, false, gone};
+    Menu::open(m_zoomBtn, l);
+}
+
+void MainWindow::rememberPlace()
+{
+    if (!endless())
+        return;
+    QPointer<Document> d = current();
+    const inf::Frame at = m_canvas->viewFrame();
+    Sheet::ask(this, tr("Stelle merken"), tr("Über die Zoom-Anzeige unten kommst du jederzeit wieder hierher."), tr("Stelle %1").arg(d->world().places.size() + 1), tr("Merken"),
+               [=, this](const QString &name) {
+                   if (!d || name.trimmed().isEmpty())
+                       return;
+                   d->setPlaces(d->world().places + QVector<inf::Place>{{name.trimmed().left(60), at}});
+                   toast(tr("Gemerkt: %1").arg(name.trimmed().left(60)));
+               });
 }
 
 void MainWindow::changeEvent(QEvent *e)

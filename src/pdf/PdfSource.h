@@ -74,6 +74,7 @@ struct PdfPageInfo {
 
 struct fz_display_list;
 struct pdf_document;
+struct pdf_obj;
 
 class PdfSource {
 public:
@@ -90,6 +91,9 @@ public:
     bool createdByUs() const { return m_createdByUs; }
     bool touchedByUs() const { return m_touchedByUs; } // schon einmal von Motiz gespeichert
     bool isSigned() const { return m_signed; }
+
+    // Endlose Fläche (Infinity) in dieser Datei, sonst leer
+    const std::shared_ptr<const inf::World> &world() const { return m_world; }
 
     // Frischer Dokumentzustand mit allen Seiten dieser Datei
     static DocState stateFor(const std::shared_ptr<PdfSource> &src);
@@ -114,6 +118,7 @@ public:
 private:
     PdfSource() = default;
     fz_display_list *displayList(int page); // gibt eine eigene Referenz zurück
+    void readWorld(pdf_obj *d);
 
     QByteArray m_data;
     QString m_password;
@@ -123,6 +128,8 @@ private:
     bool m_createdByUs = false;
     bool m_touchedByUs = false;
     bool m_signed = false;
+    std::shared_ptr<const inf::World> m_world;
+    std::shared_ptr<const inf::Frame> m_view;
 
     struct Cached {
         int page;

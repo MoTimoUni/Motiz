@@ -6,10 +6,12 @@
 #include "PdfSource.h"
 #include "Toc.h"
 #include "core/Language.h"
+#include "infinity/Show.h"
 
 #include <QCborValue>
 #include <QDateTime>
 #include <QMutexLocker>
+#include <QPainter>
 #include <cmath>
 #include <map>
 
@@ -529,6 +531,8 @@ struct Writer {
             pdf_dict_puts_drop(c, page, "NBMark", pdf_new_text_string(c, st.mark.toUtf8().constData()));
         else
             pdf_dict_dels(c, page, "NBMark");
+        if (!fromPrimary) // eingefügt: hier nur noch ein Bild der endlosen Fläche
+            pdf_dict_dels(c, page, "NBWorld");
 
         // --- Seiteninhalt
         if (st.blank) {
@@ -714,8 +718,98 @@ struct Writer {
         writeMarks(c, doc, lang::t("Lesezeichen"), marks);
     }
 
+    // Endlose Fläche: Die Seite zeigt alles im Überblick, für andere Programme und die Startseite.
+    // Daneben liegt die Fläche selbst, samt allem, was auf der Seite zu klein ist.
+    QByteArray runEndless(const DocState &st, const WriteOptions &opt)
+    {
+        const inf::World &w = *st.world;
+        const inf::Overview o = inf::overview(w);
+        doc = pdf_create_document(c);
+        pdf_obj *res = pdf_new_dict(c, doc, 4);
+        QByteArray s;
+        colorOp(s, w.paper.paper, false);
+        s += "0 0 ";
+        pt(s, QPointF(o.size.width(), o.size.height()));
+        s += "re f\nq\n";
+        const QTransform inv(1, 0, 0, -1, o.size.width() / 2, o.size.height() / 2);
+        mat(s, inv);
+        int k = 0;
+        const auto form = [&](const Item &it) {
+            const QByteArray name = "F" + QByteArray::number(k++);
+            pdf_dict_puts_drop(c, xobjects(res), name.constData(), appearance(it, {}));
+            s += "/" + name + " Do\n";
+        };
+        if (o.heavy) {
+            constexpr double kSharp = 2.6;
+            Item it;
+            it.type = ItemType::Image;
+            it.image = QImage((o.size * kSharp).toSize(), QImage::Format_RGB32);
+            it.image.fill(w.paper.paper);
+            it.rect = QRectF(QPointF(-o.size.width() / 2, -o.size.height() / 2), o.size);
+            QPainter p(&it.image);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.scale(kSharp, kSharp);
+            p.translate(-it.rect.topLeft());
+            inf::paint(p, o.shown);
+            p.end();
+            form(*finalize(it));
+        } else {
+            qsizetype at = 0;
+            const auto specks = [&](qsizetype upTo) {
+                for (; at < o.shown.specks.size() && o.shown.specks[at].before <= upTo; ++at) {
+                    const Endless::Speck &d = o.shown.specks[at];
+                    DrawOp op;
+                    op.color = QColor::fromRgba(d.color);
+                    op.path.addRect(QRectF(d.x, d.y, d.w, d.h));
+                    emitOps(s, res, {op}, 1, false, nullptr);
+                }
+            };
+            for (qsizetype i = 0; i < o.shown.items.size(); ++i) {
+                specks(i);
+                const Item &it = *o.shown.items[i];
+                if (it.type == ItemType::Image)
+                    form(it);
+                else
+                    emitOps(s, res, it.ops, it.opacity, it.multiply(), &it);
+            }
+            specks(o.shown.items.size());
+        }
+        s += "Q\n";
+        fz_buffer *buf = buffer(s);
+        pdf_obj *page = pdf_add_page(c, doc, fz_make_rect(0, 0, float(o.size.width()), float(o.size.height())), 0, res, buf);
+        pdf_insert_page(c, doc, -1, page);
+        fz_drop_buffer(c, buf);
+        pdf_drop_obj(c, res);
+        if (!opt.flattenAll) {
+            const inf::Stored all = inf::pack(w, st.view ? *st.view : inf::Frame());
+            pdf_obj *d = pdf_dict_puts_dict(c, page, "NBWorld", 4);
+            pdf_dict_puts_drop(c, d, "V", pdf_new_int(c, 1));
+            pdf_dict_puts_drop(c, d, "M", addStream(all.head));
+            pdf_obj *chunks = pdf_new_array(c, doc, int(all.chunks.size()));
+            for (const QByteArray &b : all.chunks) {
+                pdf_obj *how = pdf_new_dict(c, doc, 1);
+                pdf_dict_put(c, how, PDF_NAME(Filter), PDF_NAME(FlateDecode));
+                fz_buffer *raw = buffer(b);
+                pdf_array_push_drop(c, chunks, pdf_add_stream(c, doc, raw, how, 1));
+                fz_drop_buffer(c, raw);
+                pdf_drop_obj(c, how);
+            }
+            pdf_dict_puts_drop(c, d, "C", chunks);
+            pdf_obj *blobs = pdf_new_array(c, doc, int(all.blobs.size()) * 2);
+            for (auto b = all.blobs.cbegin(); b != all.blobs.cend(); ++b) {
+                pdf_array_push_drop(c, blobs, pdf_new_string(c, b.key().constData(), size_t(b.key().size())));
+                pdf_array_push_drop(c, blobs, addStream(b.value()));
+            }
+            pdf_dict_puts_drop(c, d, "B", blobs);
+        }
+        pdf_drop_obj(c, page);
+        return finished(nullptr, w.created);
+    }
+
     QByteArray run(const DocState &st, const WriteOptions &opt)
     {
+        if (st.world)
+            return runEndless(st, opt);
         PdfSource *prim = st.primary.get();
         if (prim) {
             doc = openMemory(c, prim->data());
@@ -787,8 +881,15 @@ struct Writer {
                 pdf_obj *pg = pdf_lookup_page_obj(c, doc, i);
                 pdf_dict_dels(c, pg, "NBExt");
                 pdf_dict_dels(c, pg, "NBBlank");
+                pdf_dict_dels(c, pg, "NBWorld");
             }
         }
+        return finished(prim);
+    }
+
+    // Eigenschaften eintragen und schreiben. created: Sekunden seit 1970, 0 = jetzt
+    QByteArray finished(PdfSource *prim, int64_t created = 0)
+    {
         if (!prim || prim->createdByUs())
             pdf_dict_puts(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), "NBCreated", PDF_TRUE);
         pdf_dict_puts(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), "NBTouched", PDF_TRUE);
@@ -799,7 +900,7 @@ struct Writer {
         if (!pdf_is_dict(c, info)) {
             info = pdf_dict_put_dict(c, pdf_trailer(c, doc), PDF_NAME(Info), 2);
             if (!prim)
-                pdf_dict_put_date(c, info, PDF_NAME(CreationDate), now);
+                pdf_dict_put_date(c, info, PDF_NAME(CreationDate), created ? created : now);
         }
         pdf_dict_put_date(c, info, PDF_NAME(ModDate), now);
 

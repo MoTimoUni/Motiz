@@ -5,6 +5,8 @@
 #include "core/ToolState.h"
 #include "model/DocState.h"
 
+class QGridLayout;
+
 class PenPanel : public PopupPanel {
     Q_OBJECT
 public:
@@ -72,6 +74,7 @@ class TemplatePicker : public QWidget {
 public:
     explicit TemplatePicker(QWidget *parent = nullptr);
     void setTemplate(const Template &t);
+    void setEndless(bool on); // nur Muster, die in jeder Vergrößerung funktionieren
     const Template &value() const { return m_t; }
 signals:
     void changed();
@@ -82,6 +85,8 @@ private:
     Template m_t;
     QColor m_own; // selbst gemischte Papierfarbe
     TileGroup *m_kind, *m_paper;
+    QGridLayout *m_grid;
+    QVector<QWidget *> m_tiles;
     ValueSlider *m_space;
 };
 
@@ -111,7 +116,7 @@ class PaperPanel : public PopupPanel {
     Q_OBJECT
 public:
     explicit PaperPanel(QWidget *window);
-    void prepare(const Template &t, bool more); // more: es gibt noch andere Seiten mit Papier
+    void prepare(const Template &t, bool more, bool endless = false); // more: es gibt noch andere Seiten mit Papier
 signals:
     void changed(const Template &t, bool everywhere);
     void started();

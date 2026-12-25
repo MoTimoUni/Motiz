@@ -1,6 +1,7 @@
 #include "TextIndex.h"
 
 #include "Sync.h"
+#include "infinity/World.h"
 #include "pdf/PdfSource.h"
 
 #include <QCryptographicHash>
@@ -339,6 +340,11 @@ void TextIndex::run(const std::shared_ptr<Job> &j)
                             return;
                         t->pages << pageTexts(*p);
                     }
+                    if (st.world && t->pages.size() == 1) // endlose Fläche: Die Seite zeigt nur den Überblick
+                        for (const inf::ChunkPtr &c : st.world->chunks)
+                            for (const inf::Thing &i : c->things)
+                                if (const QString s = itemText(*i.item); !s.isEmpty())
+                                    t->pages[0] << s;
                 }
             // Auch wenn inzwischen weitergetippt wurde: Gelesen ist gelesen
             store(path, *t);

@@ -51,7 +51,7 @@ struct DrawOp {
     QVector<double> dash;      // absolute Längen in Punkten
     bool grain = false;        // Bleistift-Körnung
     QImage image;              // Kind::Image
-    QTransform imageXf;        // Einheitsquadrat -> Seite
+    QTransform imageXf;        // Einheitsquadrat -> Seite; bei Körnung deren Lage und Größe
     QRectF src{0, 0, 1, 1};    // gezeigter Teil des Bildes, Anteile
 };
 using DrawOps = QVector<DrawOp>;
@@ -112,6 +112,7 @@ struct Item {
     // Abgeleitet, von finalize() gesetzt
     DrawOps ops;
     QRectF bounds;
+    bool fixed = false;         // Infinity: ragt so weit über die Ansicht hinaus, dass man es hier nicht anfassen kann
 
     bool isBox() const {
         return type == ItemType::Table || type == ItemType::Text || type == ItemType::Image ||
@@ -155,6 +156,9 @@ QVector<StrokePoint> fitStroke(const QVector<StrokePoint> &raw, double tol = 0.0
 QVector<StrokePoint> sampleStroke(const QVector<StrokePoint> &keys, double step);
 // Entfernt alles im Umkreis; gibt die übrigen Teilstriche zurück. changed=false, wenn nichts getroffen.
 QVector<ItemPtr> eraseFromStroke(const Item &stroke, const QPointF &a, const QPointF &b, double radius, bool &changed);
+// Dasselbe für jede Vergrößerung: Was stehen bleibt, behält seine Punkte und damit genau seinen Verlauf.
+// Die Teile sind noch nicht fertiggestellt (finalize).
+QVector<Item> cutStroke(const Item &stroke, const QPointF &a, const QPointF &b, double radius, bool &changed);
 // Bereich einer Kalligrafie-Feder zwischen zwei Punkten.
 QPolygonF nibHull(const QPointF &a, double wa, const QPointF &b, double wb, double angleDeg);
 

@@ -35,7 +35,8 @@ public:
 
     void openPath(const QString &path);     // lädt im Hintergrund
     // Fragt beim ersten Mal, wohin. folder leer: dorthin, wo man gerade ist
-    void newNote(const PageState *page = nullptr, int count = 1, const QString &folder = {});
+    void newNote(const PageState *page = nullptr, int count = 1, const QString &folder = {}, bool endless = false);
+    void newEndless() { newNote(nullptr, 1, {}, true); } // Infinity
     void showStart();
     bool closeAll();                        // speichert alles; false = Abbruch
     void restoreSession();
@@ -78,6 +79,11 @@ private:
     void refreshSaveState();
     void refreshTabs();
     bool inDocument() const;
+    bool endless() const { return current() && current()->endless(); } // Infinity: kennt keine Seiten
+    void arrangeKind();                     // zeigt nur, was zu dieser Art von Dokument passt
+    void placesMenu();                      // Zoom und gemerkte Stellen auf der endlosen Fläche
+    void rememberPlace();
+    PagePtr sheet(int page) const;          // zum Drucken und als Bild; die endlose Fläche als Überblick
     bool fullNow() const;                   // Vollbild, im Browser dessen Vollbild
     void goFull(bool on);
 #ifdef Q_OS_WASM
@@ -173,7 +179,9 @@ private:
     IconButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_status, *m_searchBtn, *m_focusBtn, *m_menuBtn, *m_insert, *m_leave, *m_winMin, *m_winMax, *m_winClose;
     TextButton *m_pageBtn, *m_zoomBtn;
     QHash<int, IconButton *> m_toolButtons;
-    bool m_focus = false, m_wasFull = false, m_sideOpen = true;
+    bool m_focus = false, m_wasFull = false, m_sideOpen = true, m_seek = false; // m_seek: Suche auf der endlosen Fläche
+    QVector<QWidget *> m_pageParts;        // im Feld unten
+    QWidget *m_fitAll = nullptr;
 
     PenPanel *m_penPanel;
     PagePanel *m_pagePanel;

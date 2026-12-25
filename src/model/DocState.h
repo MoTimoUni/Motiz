@@ -15,6 +15,22 @@ struct Extension {
     bool operator==(const Extension &) const = default;
 };
 
+// Zusätze einer Seite, die einen Ausschnitt der endlosen Fläche zeigt
+struct Endless {
+    struct Box {
+        float l, t, r, b;
+    };
+    struct Speck {                     // Objekt, von dem nur noch ein Tupfer zu sehen ist
+        float x, y, w, h;
+        QRgb color;
+        int before;                    // liegt unter items[before]
+    };
+    QVector<Box> boxes;                // Umrisse von items in derselben Reihenfolge, zum schnellen Aussortieren
+    QVector<Speck> specks;
+    QPointF knot;                      // ein Punkt des Rasters
+    double step = 0;                   // Abstand auf der gröbsten Stufe, jede weitere halbiert ihn
+};
+
 struct PageState {
     quint64 id = 0;                    // eindeutig pro Seite innerhalb der Sitzung
 
@@ -28,6 +44,8 @@ struct PageState {
     Extension ext;
     ItemList items;
 
+    std::shared_ptr<const Endless> endless; // nur auf der endlosen Fläche (src/infinity)
+
     bool marked = false;               // Lesezeichen
     QString mark;                      // sein Name; leer = „Seite 5“
 
@@ -37,8 +55,15 @@ struct PageState {
 };
 using PagePtr = std::shared_ptr<const PageState>;
 
+namespace inf {
+struct World;
+struct Frame;
+}
+
 struct DocState {
     QVector<PagePtr> pages;
+    std::shared_ptr<const inf::World> world; // endlose Fläche: dann gibt es genau eine Seite, sie zeigt die Umgebung der Ansicht
+    std::shared_ptr<const inf::Frame> view;  // zuletzt betrachtete Stelle
     std::shared_ptr<PdfSource> primary; // die geöffnete Datei (Lesezeichen, Metadaten, Links)
 };
 

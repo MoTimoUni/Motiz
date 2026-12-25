@@ -538,6 +538,16 @@ void Sidebar::openTab(int tab)
     m_stack->setCurrentIndex(tab);
 }
 
+void Sidebar::setEndless(bool on)
+{
+    if (on == m_tabs->isHidden())
+        return;
+    m_tabs->setVisible(!on);
+    if (on)
+        m_before = m_stack->currentIndex();
+    openTab(on ? 2 : std::max(0, m_before));
+}
+
 void Sidebar::showContents() { openTab(1); }
 
 void Sidebar::find(const QString &needle, int page, int nth)
@@ -577,36 +587,45 @@ void Sidebar::startSearch(const QString &needle, int page, int nth)
         int number;
         QVector<QRectF> rects;
         QString context;
+        inf::FramePtr frame;
     };
     const DocState st = doc->state();
     auto g = m_gen;
     QPointer<Sidebar> self(this);
     QThreadPool::globalInstance()->start([=] {
         QVector<Found> all;
-        for (int i = 0; i < st.pages.size() && *g == gen && all.size() < 2000; ++i) {
+        const auto look = [&](const ItemPtr &it, quint64 page, int number, const inf::FramePtr &frame) {
+            const QString s = TextIndex::itemText(*it);
+            const int at = int(s.indexOf(needle.simplified(), 0, Qt::CaseInsensitive));
+            if (at >= 0)
+                all << Found{page, number, {it->bounds}, s.mid(std::max(0, at - 28), 80).simplified(), frame};
+        };
+        if (st.world)
+            for (const inf::ChunkPtr &c : st.world->chunks)
+                for (const inf::Thing &t : c->things)
+                    if (*g == gen && all.size() < 2000)
+                        look(t.item, 0, 0, t.frame);
+        for (int i = 0; !st.world && i < st.pages.size() && *g == gen && all.size() < 2000; ++i) {
             const PageState &p = *st.pages[i];
             if (p.src && !p.blank) {
                 const auto t = p.src->text(p.srcPage, p.rot);
                 for (const auto &h : t->find(needle)) {
                     const int a = std::max(0, h.first - 28), b = std::min<int>(t->text.size(), h.second + 40);
-                    all << Found{p.id, i, t->quads(h.first, h.second), t->text.mid(a, b - a).simplified()};
+                    all << Found{p.id, i, t->quads(h.first, h.second), t->text.mid(a, b - a).simplified(), {}};
                 }
             }
-            for (const ItemPtr &it : p.items) {
-                const QString s = TextIndex::itemText(*it);
-                const int at = int(s.indexOf(needle.simplified(), 0, Qt::CaseInsensitive));
-                if (at >= 0)
-                    all << Found{p.id, i, {it->bounds}, s.mid(std::max(0, at - 28), 80).simplified()};
-            }
+            for (const ItemPtr &it : p.items)
+                look(it, p.id, i, {});
         }
         QMetaObject::invokeMethod(qApp, [=] {
             if (!self || *g != gen)
                 return;
             QHash<quint64, QVector<QRectF>> marks;
             for (const Found &f : all) {
-                self->m_hits << Hit{f.page, f.rects};
-                marks[f.page] += f.rects;
-                self->m_results->addItem(tr("Seite %1\n… %2 …").arg(f.number + 1).arg(f.context));
+                self->m_hits << Hit{f.page, f.rects, f.frame};
+                if (!f.frame)
+                    marks[f.page] += f.rects;
+                self->m_results->addItem(f.frame ? QStringLiteral("… %1 …").arg(f.context) : tr("Seite %1\n… %2 …").arg(f.number + 1).arg(f.context));
             }
             self->m_info->setText(all.isEmpty() ? tr("Nichts gefunden") : tr("%n Treffer", nullptr, int(all.size())));
             self->m_c->setSearchHits(marks);
@@ -630,6 +649,9 @@ void Sidebar::startSearch(const QString &needle, int page, int nth)
 
 void Sidebar::goToHit(int i)
 {
-    if (i >= 0 && i < m_hits.size())
+    if (i >= 0 && i < m_hits.size() && m_hits[i].frame) {
+        if (m_c->endless())
+            m_c->flyTo(m_c->framed(*m_hits[i].frame, m_hits[i].rects.first()));
+    } else if (i >= 0 && i < m_hits.size())
         m_c->setActiveHit(m_hits[i].page, m_hits[i].rects);
 }

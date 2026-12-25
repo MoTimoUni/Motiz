@@ -19,6 +19,34 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <cmath>
+
+// Blatt, das zu den Rändern hin ausläuft und dessen Punkte nach innen immer kleiner werden
+static void paintEndless(QPainter &p, const QRectF &q)
+{
+    const theme::Colors &c = theme::colors();
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    QPainterPath edge;
+    edge.addRoundedRect(q, 8, 8);
+    p.setPen(QPen(c.border, 1.2));
+    p.setBrush(Qt::white);
+    p.drawPath(edge);
+    p.setClipPath(edge);
+    p.setPen(Qt::NoPen);
+    for (int ring = 0; ring < 6; ++ring) {
+        const double r = 62 * std::pow(0.66, ring), dot = 2.6 * std::pow(0.74, ring);
+        p.setBrush(QColor(0xA9, 0xB9, 0xCC));
+        for (int i = 0; i < 14; ++i) {
+            const double a = (i + ring * 0.5) * 2 * M_PI / 14;
+            p.drawEllipse(q.center() + QPointF(std::cos(a) * r, std::sin(a) * r), dot, dot);
+        }
+    }
+    p.setBrush(QColor(255, 255, 255, 215));
+    p.drawEllipse(q.center(), 24, 24);
+    theme::icon(p, "infinity", q.center(), 38, theme::accents()[theme::accent()].light);
+    p.restore();
+}
 
 StartPage::StartPage(QWidget *parent) : QWidget(parent)
 {
@@ -99,6 +127,17 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
         t->setObjectName("paper-" + QString::number(int(k)));
         connect(t, &QAbstractButton::clicked, this, [this, k] { emit newNote(int(k)); });
         row->addWidget(t);
+        if (k == Template::Blank) { // gleich hinter den gewöhnlichen Papieren, dort sieht man es immer
+            auto *e = new Tile("Infinity", {108, 152}, [](QPainter &p, const QRectF &r, bool) {
+                QRectF q(0, 0, 80, 108);
+                q.moveCenter(r.center() + QPointF(0, 1));
+                paintEndless(p, q);
+            });
+            e->setObjectName("paper-infinity");
+            e->setToolTip(tr("Endlose Fläche ohne Seiten: so weit hinein und hinaus zoomen, wie du willst"));
+            connect(e, &QAbstractButton::clicked, this, &StartPage::newEndless);
+            row->addWidget(e);
+        }
     }
     auto *more = new Tile(tr("Anpassen"), {108, 152}, [](QPainter &p, const QRectF &r, bool) {
         QRectF q(0, 0, 80, 108);

@@ -55,6 +55,17 @@ public:
     // Diesen Punkt der Seite an diese Stelle des Widgets legen, scale wie in View
     void showAt(int page, const QPointF &pt, const QPointF &pos, double scale, bool smooth);
 
+    // --- Endlose Fläche (Infinity). Ihre Seite zeigt nur die Umgebung und wandert beim Zoomen mit: Steht die Ansicht still,
+    // ist der Maßstab immer derselbe. So bleiben Stifte und Schrift auf dem Bildschirm gleich groß, egal wie tief man ist.
+    bool endless() const { return m_doc && m_doc->endless(); }
+    void showAll(bool smooth = true);     // alles zeigen; noch einmal: zurück an die letzte Stelle
+    bool showsAll() const { return m_all; }
+    void flyTo(const inf::Frame &to, bool smooth = true); // dorthin, Ursprung in der Mitte der Ansicht
+    inf::Frame framed(const inf::Frame &f, const QRectF &box) const; // Ansicht, die diesen Bereich ganz zeigt
+    inf::Frame viewFrame() const;
+    double depth() const;                 // Vergrößerung gegenüber dem Anfang, als Zweierlogarithmus
+    QString zoomText() const;
+
     // --- Auswahl
     bool hasSelection() const { return !m_sel.items.isEmpty(); }
     const ItemList &selection() const { return m_sel.items; }
@@ -176,6 +187,17 @@ private:
     void scrollBy(const QPointF &d);
     void updateCurrentPage();
     void settleZoom();
+    double restScale() const;                          // Maßstab der endlosen Fläche, wenn die Ansicht still steht
+    double penScale() const { return endless() ? restScale() : m_scale; }
+    bool busy() const;                                 // gerade darf sich die Seite nicht verlegen
+    void reseat(const inf::Frame &f);                  // Seite dorthin verlegen
+    void arrive();                                     // dasselbe für die jetzige Ansicht; viel Inhalt erst im Hintergrund
+    QSet<quint64> selectedIds() const;
+    void land();                                       // was arrive() begonnen hat, ist fertig
+    void recenter();                                   // nach Größenänderung dieselbe Stelle in der Mitte
+    void reselect();                                   // Auswahl in der neu ausgerechneten Seite wiederfinden
+    void paintEndless(QPainter &p, const QRect &clip);
+    ItemPtr picture(const Item &clip) const;           // PDF-Ausschnitt als Bild
     double fitScale(bool wholePage) const;
     QRectF freeDev() const;                            // Fenster ohne die Randstreifen
     void longPress();
@@ -256,6 +278,7 @@ private:
     void finishLasso();
     ItemPtr itemAt(int page, const QPointF &pt, double radius) const;
     bool pageFrame(int page, const Item &it) const;    // leerer Rahmen um die halbe Seite
+    QRectF roomOn(int page) const;                     // die Seite; auf der endlosen Fläche, was man gerade sieht
     ItemPtr tapTarget(int page, const QPointF &pt, double radius) const; // was Antippen beim aktuellen Werkzeug auswählt
     void validateSelection();
 
@@ -282,6 +305,19 @@ private:
     QSizeF m_docSize;
     QRectF m_addRect;          // "+ Seite" am Ende
     int m_cols = 1, m_curPage = 0;
+    struct Ghost {                     // frühere Seiten der endlosen Fläche: füllen Lücken, bis die neuen Kacheln da sind
+        quint64 page;
+        double k;                      // Lage auf der jetzigen: at + p * k
+        QPointF at;
+    };
+    QVector<Ghost> m_ghosts;
+    std::shared_ptr<const inf::Frame> m_ahead; // wird gerade ausgerechnet
+    QTimer m_rest;                     // nach dem Schreiben die groben Stufen erneuern
+    QPoint m_mid;
+    bool m_all = false;
+    std::optional<inf::Frame> m_back;  // Stelle vor „Alles zeigen“
+    bool m_flying = false;
+    quint64 m_padTime = 0;             // zuletzt mit dem Touchpad gerollt
     bool m_fit = true, m_tapEnds = false;
     QMargins m_in;
     QMarginsF m_room;

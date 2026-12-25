@@ -20,6 +20,28 @@
 
 constexpr double kMargin = 14, kGap = 12, kAddArea = 64; // Punkte
 constexpr double kMinScale = 0.08, kMaxScale = 16;       // Pixel pro Punkt bei dpr 1
+constexpr double kRestScale = 2;                         // dasselbe auf der endlosen Fläche, wenn sie still steht
+
+namespace {
+// Menge von Objekten; mit tausend ausgewählten dauert das Durchsuchen der Liste zu lange
+struct Some {
+    explicit Some(const ItemList &l)
+    {
+        s.reserve(l.size());
+        for (const ItemPtr &i : l)
+            s << i.get();
+    }
+    bool operator()(const ItemPtr &i) const { return s.contains(i.get()); }
+    QSet<const Item *> s;
+};
+QRectF around(const ItemList &l)
+{
+    QRectF r;
+    for (const ItemPtr &i : l)
+        r = r.united(i->bounds);
+    return r;
+}
+} // namespace
 
 static QElapsedTimer &penClock()
 {
@@ -49,6 +71,9 @@ Canvas::Canvas(ToolState *tools, QWidget *parent) : QWidget(parent), m_tools(too
         if (std::hypot(m_vel.x(), m_vel.y()) < 25 * dpr() || before == m_off)
             m_fling.stop();
     });
+    m_rest.setSingleShot(true);
+    m_rest.setInterval(700);
+    connect(&m_rest, &QTimer::timeout, this, &Canvas::requestTiles);
     m_hold.setSingleShot(true);
     m_hold.setInterval(600);
     connect(&m_hold, &QTimer::timeout, this, &Canvas::holdElapsed);
@@ -90,13 +115,24 @@ void Canvas::setDocument(Document *doc)
     finishEditing();
     cancelAction();
     clearSelection();
-    if (m_doc)
+    if (m_doc) {
         disconnect(m_doc, nullptr, this, nullptr);
+        m_doc->noteView();
+        m_doc->viewNow = nullptr;
+    }
+    if (endless() && m_glide)
+        m_glide->stop();
     m_doc = doc;
     m_tiles.clear();
+    m_ghosts.clear();
+    m_all = m_flying = false;
+    m_ahead.reset();
+    m_back.reset();
     m_hits.clear();
     m_activeHit.clear();
     m_curPage = 0;
+    if (endless() && doc->state().view)
+        doc->lookAt(*doc->state().view); // weiter, wo man aufgehört hat
     if (doc) {
         connect(doc, &Document::itemsChanged, this, [this](quint64 id, const QRectF &dirty) {
             const int i = m_doc->indexOf(id);
@@ -104,12 +140,19 @@ void Canvas::setDocument(Document *doc)
                 return;
             validateSelection();
             m_tiles.updateItems(shownPage(i), dirty, m_tileScale);
+            if (endless()) {
+                for (const Ghost &g : std::as_const(m_ghosts))
+                    m_tiles.drop(g.page, QRectF((dirty.topLeft() - g.at) / g.k, dirty.size() / g.k));
+                m_all = false;
+                m_rest.start();
+            }
             updateDev(toDev(i, dirty).adjusted(-3, -3, 3, 3));
         });
         connect(doc, &Document::marksChanged, this, &Canvas::marksChanged);
         connect(doc, &Document::structureChanged, this, [this] {
             finishEditing();
             validateSelection();
+            m_ghosts.clear();
             m_tiles.syncPages(m_doc->state().pages, m_tileScale);
             relayout();
             emit pagesChanged();
@@ -121,10 +164,18 @@ void Canvas::setDocument(Document *doc)
         });
     }
     relayout();
+    if (endless()) {
+        doc->viewNow = [this] { return viewFrame(); };
+        m_mid = freeDev().center().toPoint();
+        m_scale = m_tileScale = restScale();
+        m_prevTileScale = 0;
+        m_off = -QPointF(m_mid);
+        m_fit = false;
+    }
     emit pagesChanged();
     if (m_fit)
         fitWidth();
-    m_off = QPointF(m_off.x(), -1e9);
+    m_off = QPointF(m_off.x(), endless() ? m_off.y() : -1e9);
     clampOffset();
     settleZoom();
     updateCurrentPage();
@@ -141,6 +192,12 @@ void Canvas::relayout()
     if (!m_doc)
         return;
     const auto &pages = m_doc->state().pages;
+    if (endless()) {
+        m_rects = {pages[0]->rect()};
+        m_docSize = m_rects[0].size();
+        m_addRect = {};
+        return;
+    }
     double w = 0;
     QVector<QSizeF> sizes;
     for (const PagePtr &p : pages)
@@ -173,7 +230,7 @@ void Canvas::relayout()
 
 void Canvas::setRoom(const QMarginsF &m)
 {
-    if (m == m_room)
+    if (m == m_room || endless())
         return;
     if (m_glide)
         m_glide->stop();
@@ -212,6 +269,8 @@ void Canvas::showAt(int page, const QPointF &pt, const QPointF &pos, double scal
 
 void Canvas::clampOffset()
 {
+    if (endless())
+        return;
     const QSizeF v = devSize(), d = m_docSize * m_scale;
     const double k = dpr();
     // a und b: Randstreifen vorn und hinten
@@ -250,6 +309,8 @@ QTransform Canvas::pageToDev(int i) const
 
 int Canvas::pageAt(const QPointF &dev, bool nearest) const
 {
+    if (endless())
+        return 0;
     int best = -1;
     double bd = 1e18;
     for (int i = 0; i < m_rects.size(); ++i) {
@@ -284,6 +345,13 @@ void Canvas::setInsets(const QMargins &m)
         return;
     const bool top = m_off.y() <= -m_in.top() * dpr() + 1; // ganz oben bleibt ganz oben
     m_in = m;
+    if (endless()) {
+        recenter();
+        placeEditor();
+        revealEditor();
+        update();
+        return;
+    }
     if (top)
         m_off.setY(-1e9);
     if (m_fit)
@@ -297,15 +365,23 @@ void Canvas::setInsets(const QMargins &m)
     emit viewChanged();
 }
 
-double Canvas::zoomPercent() const { return m_scale / dpr() / (96.0 / 72.0) * 100; }
-void Canvas::setZoomPercent(double p) { setScale(p / 100 * 96 / 72 * dpr(), freeDev().center()); }
+double Canvas::zoomPercent() const { return endless() ? 100 * std::exp2(depth()) : m_scale / dpr() / (96.0 / 72.0) * 100; }
+void Canvas::setZoomPercent(double p)
+{
+    if (endless())
+        return flyTo(viewFrame().scaled(std::exp2(depth()) * 100 / p));
+    setScale(p / 100 * 96 / 72 * dpr(), freeDev().center());
+}
 void Canvas::zoomBy(double f) { setScale(m_scale * f, freeDev().center()); }
 
 void Canvas::setScale(double s, const QPointF &anchor)
 {
     if (!m_doc)
         return;
-    s = std::clamp(s, kMinScale * dpr(), kMaxScale * dpr());
+    if (!endless())
+        s = std::clamp(s, kMinScale * dpr(), kMaxScale * dpr());
+    else if (busy())
+        s = std::clamp(s, restScale() / 8, restScale() * 8);
     if (qFuzzyCompare(s, m_scale))
         return;
     const QPointF doc = (anchor + m_off) / m_scale;
@@ -313,6 +389,14 @@ void Canvas::setScale(double s, const QPointF &anchor)
     m_fit = false;
     m_off = doc * s - anchor;
     clampOffset();
+    m_all = false;
+    if (endless() && !busy()) {
+        const double far = std::max(s / restScale(), restScale() / s);
+        if (far > 48) // schneller unterwegs, als sich rechnen lässt
+            land();
+        if (far > 4)
+            arrive(); // mitten in der Bewegung schon einmal scharf stellen
+    }
     placeEditor();
     clearLive();
     m_settle.start(110);
@@ -323,6 +407,16 @@ void Canvas::setScale(double s, const QPointF &anchor)
 
 void Canvas::settleZoom()
 {
+    if (endless()) {
+        if (m_flying)
+            return;
+        if (m_scale != restScale() && !busy())
+            return arrive();
+        if (m_scale != restScale())
+            m_settle.start(400); // sobald das Textfeld zu ist
+        else if (!m_ahead)
+            m_doc->sheet().forget();
+    }
     if (TileRenderer::zoomKey(m_tileScale) != TileRenderer::zoomKey(m_scale)) {
         m_prevTileScale = m_tileScale;
         m_tileScale = m_scale;
@@ -349,6 +443,8 @@ void Canvas::fitWidth()
     const int page = m_curPage;
     if (!m_doc || m_rects.isEmpty())
         return;
+    if (endless())
+        return showAll();
     setScale(fitScale(false), QPointF(freeDev().center().x(), freeDev().top()));
     // Seite (nicht das Dokument) mittig stellen, wichtig bei unterschiedlich breiten Seiten
     if (page < m_rects.size())
@@ -363,6 +459,8 @@ void Canvas::fitPage()
 {
     if (!m_doc || m_rects.isEmpty())
         return;
+    if (endless())
+        return showAll();
     const int page = m_curPage;
     setScale(fitScale(true), QPointF(freeDev().center().x(), 0));
     m_off = m_rects[page].center() * m_scale - freeDev().center();
@@ -376,7 +474,7 @@ void Canvas::setView(const View &v)
 {
     if (v.scale <= 0)
         return;
-    m_scale = std::clamp(v.scale, kMinScale, kMaxScale) * dpr();
+    m_scale = (endless() ? v.scale : std::clamp(v.scale, kMinScale, kMaxScale)) * dpr();
     m_off = v.offset * dpr();
     m_fit = false;
     clampOffset();
@@ -394,6 +492,12 @@ void Canvas::scrollBy(const QPointF &d)
         return;
     if (m_action != Action::Stroke)
         clearLive();
+    if (endless()) {
+        m_all = false;
+        const QPointF c = toPage(0, freeDev().center());
+        if (std::max(std::abs(c.x()), std::abs(c.y())) > inf::kHalf / 2 && !busy()) // der Rand der Seite kommt näher
+            arrive();
+    }
     placeEditor();
     updateCurrentPage();
     requestTiles();
@@ -403,7 +507,7 @@ void Canvas::scrollBy(const QPointF &d)
 
 void Canvas::goToPage(int i, double y)
 {
-    if (i < 0 || i >= m_rects.size())
+    if (i < 0 || i >= m_rects.size() || endless())
         return;
     m_fling.stop();
     const double top = m_rects[i].top() + (y >= 0 ? y - m_doc->page(i).rect().top() - 20 : -kMargin / 2);
@@ -473,9 +577,11 @@ void Canvas::setTwoColumns(bool on)
 void Canvas::resizeEvent(QResizeEvent *)
 {
     m_live = QImage();
-    if (m_fit)
+    if (endless()) {
+        recenter();
+    } else if (m_fit) {
         fitWidth();
-    else {
+    } else {
         clampOffset();
         requestTiles();
     }
@@ -493,7 +599,24 @@ PagePtr Canvas::shownPage(int i) const
         return p;
     if (m_shownOf != p) {
         PageState s = *p;
-        s.items.removeIf([this](const ItemPtr &it) { return m_sel.items.contains(it) || it == m_editItem; });
+        const Some sel(m_sel.items);
+        const auto away = [&](const ItemPtr &it) { return sel(it) || it == m_editItem; };
+        if (s.endless) { // Umrisse und Tupfer gehören zu festen Plätzen in der Liste
+            auto e = std::make_shared<Endless>(*s.endless);
+            e->boxes.clear();
+            qsizetype k = 0;
+            int gone = 0;
+            for (qsizetype i = 0; i <= s.items.size(); ++i) {
+                for (; k < e->specks.size() && e->specks[k].before == i; ++k)
+                    e->specks[k].before -= gone;
+                if (i < s.items.size() && away(s.items[i]))
+                    ++gone;
+                else if (i < s.items.size())
+                    e->boxes << s.endless->boxes[i];
+            }
+            s.endless = e;
+        }
+        s.items.removeIf(away);
         m_shownCache = std::make_shared<const PageState>(std::move(s));
         m_shownOf = p;
     }
@@ -506,6 +629,27 @@ void Canvas::requestTiles()
         return;
     QVector<TileRenderer::Want> w;
     const QSize v = devSize().toSize();
+    if (endless()) {
+        const PagePtr page = shownPage(0);
+        const QRect view(QPoint(0, 0), v);
+        const auto level = [&](double scale, const QRect &seen, int priority) {
+            const double k = m_scale / scale;
+            const double T = TileRenderer::kSize * k;
+            const QPointF o = originDev(0);
+            for (int ty = qFloor((seen.top() - o.y()) / T); ty * T + o.y() < seen.bottom(); ++ty)
+                for (int tx = qFloor((seen.left() - o.x()) / T); tx * T + o.x() < seen.right(); ++tx) {
+                    const bool on = QRectF(tx * T + o.x(), ty * T + o.y(), T, T).intersects(view);
+                    w << TileRenderer::Want{{page->id, TileRenderer::zoomKey(scale), tx, ty}, page, scale, on ? priority : priority - 5, restScale() / scale};
+                }
+        };
+        level(m_tileScale, view.adjusted(-v.width() / 3, -v.height() / 3, v.width() / 3, v.height() / 3), 10);
+        // Grobe Stufen für die weitere Umgebung: Beim schnellen Herauszoomen ist dann schon etwas da
+        if (!m_rest.isActive() && !m_lifted && m_scale == restScale())
+            for (int far : {4, 16})
+                level(restScale() / far, QRect(view.center() - QPoint(v.width(), v.height()) * far / 2, v * far), 2 - far);
+        m_tiles.want(w);
+        return;
+    }
     const QRect view(QPoint(0, 0), v), wide = view.adjusted(0, -v.height() * 3 / 4, 0, v.height());
     constexpr int T = TileRenderer::kSize;
     for (int i = 0; i < m_rects.size(); ++i) {
@@ -524,8 +668,65 @@ void Canvas::requestTiles()
     m_tiles.want(w);
 }
 
+void Canvas::paintEndless(QPainter &p, const QRect &clip)
+{
+    constexpr int T = TileRenderer::kSize;
+    struct Layer {
+        quint64 page;
+        double scale;  // der Kacheln
+        double k;      // Vergrößerung beim Zeichnen
+        QPointF origin;
+        double bad;    // je kleiner, desto lieber
+    };
+    QVector<Layer> layers;
+    const QPointF o = originDev(0);
+    const auto add = [&](quint64 page, double scale, double k, const QPointF &origin) {
+        if (k > 1 / 10.0 && k < 70)
+            layers << Layer{page, scale, k, origin, k > 1.001 ? 10 * std::log2(k) : 3 * std::log2(1 / k)};
+    };
+    const quint64 id = m_doc->page(0).id;
+    if (m_tileScale != restScale())
+        add(id, m_tileScale, m_scale / m_tileScale, o);
+    for (int far : {1, 4, 16}) {
+        const double s = restScale() / far;
+        add(id, s, m_scale / s, o);
+        for (const Ghost &g : std::as_const(m_ghosts))
+            add(g.page, s, g.k * m_scale / s, o + g.at * m_scale);
+    }
+    std::stable_sort(layers.begin(), layers.end(), [](const Layer &a, const Layer &b) { return a.bad < b.bad; });
+    // Die schärfsten Kacheln zuerst, jede weitere Stufe füllt nur noch die Lücken: So wird jeder Bildpunkt genau einmal gemalt
+    QRegion todo(clip);
+    p.save();
+    for (const Layer &l : std::as_const(layers)) {
+        if (todo.isEmpty())
+            break;
+        const QRect b = todo.boundingRect();
+        const double step = T * l.k;
+        const int z = TileRenderer::zoomKey(l.scale);
+        QRegion done;
+        p.setClipRegion(todo);
+        for (int ty = qFloor((b.top() - l.origin.y()) / step); ty * step + l.origin.y() <= b.bottom(); ++ty)
+            for (int tx = qFloor((b.left() - l.origin.x()) / step); tx * step + l.origin.x() <= b.right(); ++tx) {
+                const QPoint a(qRound(tx * step + l.origin.x()), qRound(ty * step + l.origin.y())), e(qRound((tx + 1) * step + l.origin.x()), qRound((ty + 1) * step + l.origin.y()));
+                const QRect r(a, QSize(e.x() - a.x(), e.y() - a.y()));
+                if (r.isEmpty() || !m_tiles.has({l.page, z, tx, ty}) || !todo.intersects(r))
+                    continue;
+                const QImage *img = m_tiles.tile({l.page, z, tx, ty});
+                r.size() == img->size() ? p.drawImage(a, *img) : p.drawImage(r, *img);
+                done += r;
+            }
+        todo -= done;
+    }
+    p.setClipRegion(todo);
+    for (const QRect &r : todo)
+        p.fillRect(r, m_doc->world().paper.paper);
+    p.restore();
+}
+
 void Canvas::paintPage(QPainter &p, int i, const QRect &clip)
 {
+    if (endless())
+        return paintEndless(p, clip);
     constexpr int T = TileRenderer::kSize;
     const QRect full = pageDev(i), r = full & clip;
     if (r.isEmpty())
@@ -685,7 +886,7 @@ void Canvas::paintEvent(QPaintEvent *e)
             p.setBrush(QColor(255, 255, 255, 110));
             p.drawEllipse(m_hover, r, r);
         } else if (t == Tool::Pen && m_action == Action::None) {
-            const double r = std::max(1.6 * k, m_tools->pen().width * m_scale / 2);
+            const double r = std::max(1.6 * k, m_tools->pen().width * penScale() / 2);
             p.setPen(QPen(QColor(255, 255, 255, 170), 1 * k));
             p.setBrush(m_tools->pen().color);
             p.drawEllipse(m_hover, r, r);
@@ -944,20 +1145,26 @@ void Canvas::eraseAt(const QPointF &a, const QPointF &b)
     const QPointF pa = toPage(page, a), pb = toPage(page, b);
     const double r = m_tools->eraserSize / 2 * dpr() / m_scale;
     const QRectF area = QRectF(pa, pb).normalized().adjusted(-r, -r, r, r);
-    const ItemList &items = m_doc->page(page).items;
+    if (endless()) { // auch was nur noch ein Tupfer ist
+        QPainterPath line(pa), wide;
+        line.lineTo(pa == pb ? pb + QPointF(1e-3, 0) : pb);
+        QPainterPathStroker s(QPen(Qt::black, 2 * r, Qt::SolidLine, Qt::RoundCap));
+        m_doc->reveal(s.createStroke(line));
+    }
+    const ItemList items = m_doc->page(page).items;
     ItemList out;
     QRectF dirty;
     bool any = false;
     const int steps = std::max(1, int(std::ceil(dist(pa, pb) / std::max(r, 0.2))));
     for (const ItemPtr &it : items) {
         const bool erasable = it->type == ItemType::Stroke || it->type == ItemType::Shape || it->type == ItemType::TextMark;
-        if (!erasable || !it->bounds.intersects(area)) {
+        if (!erasable || it->fixed || !it->bounds.intersects(area)) {
             out << it;
             continue;
         }
         if (it->type == ItemType::Stroke && !m_tools->eraseWhole) {
             bool changed = false;
-            const auto rest = eraseFromStroke(*it, pa, pb, r, changed);
+            const auto rest = endless() ? m_doc->sheet().erased(m_doc->world(), it, pa, pb, r, changed) : eraseFromStroke(*it, pa, pb, r, changed);
             if (!changed) {
                 out << it;
                 continue;
@@ -1208,12 +1415,16 @@ void Canvas::validateSelection()
 {
     if (m_sel.items.isEmpty() || m_action != Action::None)
         return;
+    if (endless())
+        return reselect();
     const int page = selectionPage();
     ItemList keep;
-    if (page >= 0)
+    if (page >= 0) {
+        const Some there(m_doc->page(page).items);
         for (const ItemPtr &it : m_sel.items)
-            if (m_doc->page(page).items.contains(it))
+            if (there(it))
                 keep << it;
+    }
     if (m_crop && keep.isEmpty() && page >= 0) { // Rückgängig beim Zuschneiden: gleiches Bild, anderer Rand
         for (const ItemPtr &it : m_doc->page(page).items)
             if (it->id == m_sel.items[0]->id && canCrop(*it)) {
@@ -1252,7 +1463,20 @@ void Canvas::select(int page, const ItemList &items, bool fresh)
 
 void Canvas::selectAll()
 {
-    if (!m_doc || m_doc->page(m_curPage).items.isEmpty())
+    if (!m_doc)
+        return;
+    if (endless()) { // auch was gerade außerhalb liegt: dafür erst alles zeigen
+        m_tools->setTool(Tool::Select);
+        clearSelection();
+        if (m_doc->world().isEmpty())
+            return;
+        if (!m_all)
+            showAll(false);
+        QPainterPath all;
+        all.addRect(m_doc->page(0).rect());
+        m_doc->reveal(all);
+    }
+    if (m_doc->page(m_curPage).items.isEmpty())
         return;
     m_tools->setTool(Tool::Select);
     select(m_curPage, m_doc->page(m_curPage).items);
@@ -1262,18 +1486,25 @@ ItemPtr Canvas::itemAt(int page, const QPointF &pt, double radius) const
 {
     const ItemList &l = m_doc->page(page).items;
     for (int i = l.size() - 1; i >= 0; --i)
-        if (l[i]->hit(pt, radius))
+        if (!l[i]->fixed && l[i]->hit(pt, radius))
             return l[i];
     // Leere Formen lassen sich auch in der Mitte antippen
     for (int i = l.size() - 1; i >= 0; --i)
-        if (l[i]->type == ItemType::Shape && l[i]->isBox() && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)))
+        if (l[i]->type == ItemType::Shape && !l[i]->fixed && l[i]->isBox() && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)) && !(endless() && pageFrame(page, *l[i])))
             return l[i];
     return nullptr;
 }
 
+QRectF Canvas::roomOn(int page) const
+{
+    if (!endless())
+        return m_doc->page(page).rect();
+    return {toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight())};
+}
+
 bool Canvas::pageFrame(int page, const Item &it) const
 {
-    const QRectF p = m_doc->page(page).rect();
+    const QRectF p = roomOn(page);
     return holdsText(it) && it.text.isEmpty() && it.rect.width() * it.rect.height() > 0.35 * p.width() * p.height();
 }
 
@@ -1283,12 +1514,12 @@ ItemPtr Canvas::tapTarget(int page, const QPointF &pt, double radius) const
         return itemAt(page, pt, radius);
     // Beim Schieben und Zeichnen zählen nur eingefügte Objekte. Auf Handschrift tippt man auch zum Zoomen.
     const ItemList &l = m_doc->page(page).items;
-    const auto usable = [](const Item &it) { return it.type != ItemType::Stroke && it.type != ItemType::TextMark; };
+    const auto usable = [](const Item &it) { return !it.fixed && it.type != ItemType::Stroke && it.type != ItemType::TextMark; };
     for (int i = l.size() - 1; i >= 0; --i)
         if (usable(*l[i]) && l[i]->hit(pt, radius))
             return l[i];
     for (int i = l.size() - 1; i >= 0; --i)
-        if (l[i]->type == ItemType::Shape && l[i]->isBox() && !pageFrame(page, *l[i]) && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)))
+        if (l[i]->type == ItemType::Shape && !l[i]->fixed && l[i]->isBox() && !pageFrame(page, *l[i]) && l[i]->rect.contains(l[i]->boxTransform().inverted().map(pt)))
             return l[i];
     return nullptr;
 }
@@ -1321,9 +1552,18 @@ void Canvas::finishLasso()
         path.setFillRule(Qt::WindingFill);
     }
     ItemList l;
-    for (const ItemPtr &it : m_doc->page(m_page).items)
-        if (it->insideFraction(path) >= 0.6)
-            l << it;
+    if (endless()) {
+        m_doc->reveal(path);
+        const QRectF box = path.boundingRect();
+        for (const ItemPtr &it : m_doc->page(m_page).items)
+            if (!it->fixed && it->bounds.right() >= box.left() && it->bounds.left() <= box.right() && it->bounds.bottom() >= box.top() && it->bounds.top() <= box.bottom() &&
+                (std::max(it->bounds.width(), it->bounds.height()) < inf::kSpeck ? path.contains(it->bounds.center()) : it->insideFraction(path) >= 0.6))
+                l << it;
+    } else {
+        for (const ItemPtr &it : m_doc->page(m_page).items)
+            if (it->insideFraction(path) >= 0.6)
+                l << it;
+    }
     if (l.isEmpty())
         clearSelection();
     else
@@ -1363,14 +1603,17 @@ void Canvas::findGuides()
             m_guidesY << Guide{y, r};
     };
     const PageState &s = m_doc->page(m_page);
-    add(s.rect());
-    if (s.ext.any())
+    if (!endless())
+        add(s.rect());
+    if (s.ext.any() && !endless())
         add(s.baseRect());
     int n = 0;
+    const Some sel(m_sel.items);
+    const QRectF seen = endless() ? roomOn(m_page) : QRectF();
     for (const ItemPtr &it : s.items)
-        if (m_sel.items.contains(it))
+        if (sel(it))
             m_guideBox = m_guideBox.united(uprightBox(*it));
-        else if (it->isBox() && ++n < 400)
+        else if (it->isBox() && !it->fixed && (seen.isNull() || seen.intersects(it->bounds)) && ++n < 400)
             add(uprightBox(*it));
 }
 
@@ -1399,7 +1642,7 @@ void Canvas::showGuides(const QRectF &b)
 
 bool Canvas::canFillWidth() const
 {
-    return m_sel.items.size() == 1 && (m_sel.items[0]->type == ItemType::Image || m_sel.items[0]->type == ItemType::PdfClip);
+    return !endless() && m_sel.items.size() == 1 && (m_sel.items[0]->type == ItemType::Image || m_sel.items[0]->type == ItemType::PdfClip);
 }
 
 void Canvas::fillPageWidth()
@@ -1650,6 +1893,8 @@ void Canvas::endTransform(const Input &in)
     const Action a = m_action;
     const int from = m_page;
     ItemList result = m_changed;
+    if (result.isEmpty() && endless() && !m_xf.isIdentity())
+        result = m_doc->sheet().moved(m_doc->world(), m_sel.items, m_xf); // samt allem, was zu klein zum Sehen ist
     if (result.isEmpty())
         for (const ItemPtr &it : m_sel.items) {
             ItemPtr n = m_xf.isIdentity() ? it : transformed(*it, m_xf);
@@ -1705,13 +1950,17 @@ void Canvas::endTransform(const Input &in)
     m_doc->beginGesture();
     if (to == from) {
         ItemList l = m_doc->page(from).items;
-        for (int i = 0; i < l.size(); ++i)
-            if (const int k = old.indexOf(l[i]); k >= 0)
-                l[i] = result[k];
-        for (const ItemPtr &it : result)
-            dirty = dirty.united(it->bounds);
+        QHash<const Item *, int> at;
+        for (int k = 0; k < old.size(); ++k)
+            at.insert(old[k].get(), k);
+        for (ItemPtr &it : l)
+            if (const auto k = at.constFind(it.get()); k != at.cend())
+                it = result[*k];
+        dirty = dirty.united(around(result));
         m_sel.items = result;
         m_doc->setItems(from, l, dirty);
+        if (endless())
+            reselect();
     } else {
         ItemList l = m_doc->page(from).items;
         l.removeIf([&](const ItemPtr &it) { return old.contains(it); });
@@ -1737,7 +1986,7 @@ void Canvas::deleteSelection()
         dirty = dirty.united(it->bounds);
     clearSelection();
     ItemList l = m_doc->page(page).items;
-    l.removeIf([&](const ItemPtr &it) { return old.contains(it); });
+    l.removeIf(Some(old));
     m_doc->setItems(page, l, dirty);
 }
 
@@ -1748,8 +1997,9 @@ void Canvas::modifySelection(const std::function<void(Item &)> &f)
         return;
     ItemList l = m_doc->page(page).items, sel;
     QRectF dirty;
+    const Some chosen(m_sel.items);
     for (ItemPtr &it : l) {
-        if (!m_sel.items.contains(it))
+        if (!chosen(it))
             continue;
         Item c = *it;
         f(c);
@@ -1760,6 +2010,8 @@ void Canvas::modifySelection(const std::function<void(Item &)> &f)
     }
     m_sel.items = sel;
     m_doc->setItems(page, l, dirty);
+    if (endless())
+        reselect();
     update();
     emit selectionChanged();
 }
@@ -1769,16 +2021,7 @@ void Canvas::raiseSelection(bool front)
     const int page = selectionPage();
     if (page < 0)
         return;
-    ItemList l = m_doc->page(page).items, sel;
-    QRectF dirty;
-    l.removeIf([&](const ItemPtr &it) {
-        if (!m_sel.items.contains(it))
-            return false;
-        sel << it;
-        dirty = dirty.united(it->bounds);
-        return true;
-    });
-    m_doc->setItems(page, front ? l + sel : sel + l, dirty);
+    m_doc->raise(page, m_sel.items, front);
 }
 
 // ---------------------------------------------------------------- Zwischenablage
@@ -1787,6 +2030,7 @@ namespace {
 struct Clip {
     ItemList items;
     QByteArray token;
+    inf::Sheet::Copy whole; // von einer endlosen Fläche: samt aller Einzelheiten
 };
 Clip &clip() // wird mit der Zeichenfläche geleert: PDF-Quellen dürfen das Programmende nicht erleben
 {
@@ -1796,13 +2040,19 @@ Clip &clip() // wird mit der Zeichenfläche geleert: PDF-Quellen dürfen das Pro
 const char *kMime = "application/x-motiz-objekte";
 } // namespace
 
-Canvas::~Canvas() { clip() = {}; }
+Canvas::~Canvas()
+{
+    clip() = {};
+    if (m_doc)
+        m_doc->viewNow = nullptr;
+}
 
 void Canvas::copySelection()
 {
     if (!hasSelection())
         return;
     clip().items = m_sel.items;
+    clip().whole = endless() ? m_doc->sheet().copy(m_doc->world(), m_sel.items) : inf::Sheet::Copy();
     clip().token = QByteArray::number(newItemId());
     auto *m = new QMimeData;
     m->setData(kMime, clip().token);
@@ -1852,7 +2102,7 @@ void Canvas::duplicateSelection()
     const int page = selectionPage();
     if (page < 0 || !hasSelection())
         return;
-    const ItemList n = cloned(m_sel.items, {12, 12});
+    const ItemList n = endless() ? m_doc->sheet().pasted(m_doc->sheet().copy(m_doc->world(), m_sel.items), {12, 12}) : cloned(m_sel.items, {12, 12});
     m_doc->addItems(page, n);
     select(page, n);
 }
@@ -1873,7 +2123,11 @@ void Canvas::paste()
         const QRectF view(toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight()));
         const QRectF vis = view & m_doc->page(page).rect();
         const QPointF target = vis.contains(b.center() + QPointF(14, 14)) ? b.center() + QPointF(14, 14) : vis.center();
-        const ItemList n = cloned(clip().items, target - b.center());
+        ItemList n = endless() && clip().whole.from ? m_doc->sheet().pasted(clip().whole, target - b.center()) : cloned(clip().items, target - b.center());
+        if (endless())
+            for (ItemPtr &it : n)
+                if (it->type == ItemType::PdfClip)
+                    it = picture(*it);
         m_tools->setTool(Tool::Select);
         m_doc->addItems(page, n);
         select(page, n);
@@ -1911,7 +2165,7 @@ void Canvas::placeItems(const QVector<Placed> &things, std::optional<QPointF> at
         return;
     const int page = at ? pageUnder(*at) : m_curPage;
     const QRectF view(toPage(page, freeDev().topLeft()), toPage(page, freeDev().bottomRight()));
-    const QRectF pr = m_doc->page(page).rect(), seen = view & pr, vis = seen.isEmpty() ? pr : seen;
+    const QRectF pr = roomOn(page), seen = view & pr, vis = seen.isEmpty() ? pr : seen;
     // Möglichst quadratisch verteilen; jedes passt in sein Feld und wird nie größer als es ist
     const int n = things.size(), cols = qCeil(std::sqrt(n)), rows = (n + cols - 1) / cols;
     const double wide = (n > 1 ? pr : vis).width() * 0.8, space = std::min(10.0, 0.2 * wide / cols); // mehrere brauchen die ganze Seite, auch wenn man gerade nah dran ist
@@ -1944,7 +2198,7 @@ void Canvas::placeItems(const QVector<Placed> &things, std::optional<QPointF> at
         Item it = things[i].item;
         it.rect = spots[i].translated(to);
         ItemPtr p = finalize(std::move(it));
-        l << (p->type == ItemType::PdfClip ? withClipPreview(p) : p);
+        l << (p->type != ItemType::PdfClip ? p : endless() ? picture(*p) : withClipPreview(p));
     }
     m_tools->setTool(Tool::Select);
     m_doc->addItems(page, l);
@@ -2035,8 +2289,7 @@ void Canvas::editText(int page, const QPointF &pt, const ItemPtr &existing)
         m_editStyle.family = m_tools->textFamily;
         m_editStyle.bold = m_tools->textBold;
         m_editStyle.italic = m_tools->textItalic;
-        const QRectF r = m_doc->page(page).rect();
-        const double w = std::clamp(r.right() - pt.x() - 20, 80.0, 280.0);
+        const double w = endless() ? 280 : std::clamp(m_doc->page(page).rect().right() - pt.x() - 20, 80.0, 280.0);
         m_editStyle.rect = QRectF(pt.x() - 3, pt.y() - m_editStyle.fontSize * 0.75, w, m_editStyle.fontSize * 1.5);
     }
     m_editWidth = m_editStyle.rect.width();
@@ -2365,6 +2618,8 @@ void Canvas::restyle(const std::function<ItemPtr(const ItemPtr &)> &f)
         if (dirty.isEmpty())
             return;
         m_doc->setItems(page, l, dirty);
+        if (endless())
+            reselect();
         update();
         emit selectionChanged();
         return;
@@ -2417,7 +2672,7 @@ void Canvas::resizeText(const std::function<double(double)> &f)
     const int page = m_editor ? m_editPage : selectionPage();
     if (page < 0 || !m_doc)
         return;
-    const QRectF pr = m_doc->page(page).rect();
+    const QRectF pr = roomOn(page);
     if (m_editor && m_editStyle.type == ItemType::Text)
         m_editStyle.rect.setWidth(m_editWidth); // von der ursprünglichen Breite aus rechnen
     QVector<QPair<ItemPtr, ItemPtr>> sized;
@@ -2546,6 +2801,24 @@ void Canvas::nudge(const QPointF &d)
         m_doc->beginGesture();
     }
     const QPointF pt = d * dpr() / m_scale;
+    if (endless()) {
+        const int page = selectionPage();
+        const ItemList n = m_doc->sheet().moved(m_doc->world(), m_sel.items, QTransform::fromTranslate(pt.x(), pt.y()));
+        QHash<const Item *, ItemPtr> to;
+        for (int i = 0; i < n.size(); ++i)
+            to.insert(m_sel.items[i].get(), n[i]);
+        ItemList l = m_doc->page(page).items;
+        for (ItemPtr &it : l)
+            if (const auto t = to.constFind(it.get()); t != to.cend())
+                it = *t;
+        const QRectF dirty = around(m_sel.items).united(around(n));
+        m_sel.items = n;
+        m_doc->setItems(page, l, dirty);
+        reselect();
+        update();
+        emit selectionChanged();
+        return;
+    }
     modifySelection([pt](Item &i) { i = *transformed(i, QTransform::fromTranslate(pt.x(), pt.y())); });
 }
 
@@ -2656,6 +2929,15 @@ void Canvas::press(const Input &in, Tool tool, bool grab)
         finishEditing();
         if (tool == Tool::Text)
             return; // erster Klick daneben beendet nur die Eingabe
+    }
+    if (endless() && m_glide)
+        m_glide->stop();
+    if (endless() && tool != Tool::Hand) {
+        if (m_scale != restScale() && !busy()) { // erst zur Ruhe kommen, sonst stimmt die Stiftbreite nicht
+            land();
+            if (m_scale != restScale())
+                reseat(viewFrame());
+        }
     }
     m_start = m_last = in;
     m_actionSrc = in.src;
@@ -3007,7 +3289,7 @@ void Canvas::hover(const QPointF &dev, bool pen)
     else
         m_hoverEnd.stop();
     const Tool t = m_tools->tool();
-    const double r = (t == Tool::Eraser ? m_tools->eraserSize / 2 : std::max(3.0, m_tools->pen().width * m_scale / dpr() / 2)) * dpr() + 4 * dpr();
+    const double r = (t == Tool::Eraser ? m_tools->eraserSize / 2 : std::max(3.0, m_tools->pen().width * penScale() / dpr() / 2)) * dpr() + 4 * dpr();
     updateDev(QRectF(m_hover.x() - r, m_hover.y() - r, 2 * r, 2 * r));
     m_hover = dev;
     m_hoverOn = true;
@@ -3203,6 +3485,23 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *e)
 void Canvas::wheelEvent(QWheelEvent *e)
 {
     m_fling.stop();
+    if (endless()) {
+        if (m_glide)
+            m_glide->stop();
+        // Das Mausrad zoomt, ein Touchpad schiebt: Das Rad dreht in ganzen Rasten und nie schräg
+        const QPoint a = e->angleDelta(), px = e->pixelDelta();
+        const bool notch = a.x() == 0 && a.y() != 0 && (px.isNull() || px == a ? a.y() % 120 == 0 || (!px.isNull() && std::abs(a.y()) >= 60) : a.y() % 120 == 0);
+        if (e->device() && e->device()->type() == QInputDevice::DeviceType::TouchPad)
+            m_padTime = e->timestamp();
+        else if (!notch && !(e->modifiers() & Qt::ControlModifier))
+            m_padTime = e->timestamp();
+        const bool pad = m_padTime && e->timestamp() - m_padTime < 600;
+        if (!(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && notch && !pad) {
+            setScale(m_scale * std::pow(1.0022, std::clamp(a.y(), -480, 480)), e->position() * dpr());
+            e->accept();
+            return;
+        }
+    }
     if (e->modifiers() & Qt::ControlModifier) {
         setScale(m_scale * std::pow(1.0015, e->angleDelta().y()), e->position() * dpr());
     } else {
@@ -3237,7 +3536,9 @@ bool Canvas::event(QEvent *e)
         break;
     case QEvent::DevicePixelRatioChange:
         m_live = QImage();
-        if (m_fit)
+        if (endless())
+            m_settle.start(0);
+        else if (m_fit)
             fitWidth();
         break;
     default: break;
@@ -3558,6 +3859,10 @@ void Canvas::touchEnded(const Input &in, bool draws)
     // Verliert der Bildschirm einen ruhenden Finger kurz, ist die Pause kürzer als zwischen zwei Tippern
     const quint64 gap = m_touchBegin - before;
     if (before && gap > 75 && gap < 330 && dist(m_tapPos, in.pos) < 32 * k) {
+        if (endless()) { // Doppeltipp geht an dieser Stelle hinein
+            const QPointF u = (in.pos - m_mid) / restScale();
+            return flyTo(viewFrame().at(u * 0.75).scaled(0.25));
+        }
         // Doppeltipp: Seitenbreite <-> vergrößert
         const bool atFit = std::abs(m_scale - fitScale(false)) < 0.01 * m_scale;
         glide([&] {
@@ -3584,6 +3889,263 @@ void Canvas::touchEnded(const Input &in, bool draws)
     }
     if (!followLink(in.pos))
         m_tapEnd = in.time;
+}
+
+// ================================================================ Endlose Fläche
+
+double Canvas::restScale() const { return kRestScale * dpr(); }
+
+bool Canvas::busy() const { return m_editor || m_crop || m_lifted || (m_action != Action::None && m_action != Action::Pan); }
+
+inf::Frame Canvas::viewFrame() const
+{
+    const QPointF c = QPointF(freeDev().center().toPoint() - originDev(0)) / m_scale;
+    const inf::Frame f = m_doc->sheet().frame()->at(c);
+    return m_scale == restScale() ? f : f.scaled(restScale() / m_scale);
+}
+
+double Canvas::depth() const
+{
+    const inf::Frame &f = *m_doc->sheet().frame();
+    return std::log2(m_scale / restScale()) - f.exp - std::log2(f.unit);
+}
+
+QString Canvas::zoomText() const
+{
+    if (!endless())
+        return QStringLiteral("%1 %").arg(qRound(zoomPercent()));
+    const double ten = depth() * std::log10(2.0);
+    const double times = std::pow(10.0, std::clamp(ten, -9.0, 9.0));
+    if (ten > -1.001 && times < 9.995)
+        return QStringLiteral("%1 %").arg(qRound(100 * times));
+    if (times >= 9.995 && times < 9999.5)
+        return QStringLiteral("×%1").arg(qRound(times));
+    // Weiter draußen und drinnen zählen nur noch die Nullen: ×10⁷
+    static const char16_t up[] = u"⁰¹²³⁴⁵⁶⁷⁸⁹";
+    const int n = int(std::floor(ten + 0.05));
+    QString s = QStringLiteral("×10") + (n < 0 ? QStringLiteral("⁻") : QString());
+    for (const QChar c : QString::number(std::abs(n)))
+        s += up[c.digitValue()];
+    return s;
+}
+
+void Canvas::arrive()
+{
+    if (m_ahead)
+        return; // danach geht es weiter
+    if (m_doc->world().count() < 3000)
+        return reseat(viewFrame());
+    m_ahead = std::make_shared<const inf::Frame>(viewFrame());
+    m_doc->sheet().prepare(m_doc->world(), *m_ahead, selectedIds(), [self = QPointer(this), mine = std::weak_ptr(m_ahead)] {
+        QMetaObject::invokeMethod(qApp, [self, mine] {
+            if (self && !mine.expired())
+                self->land();
+        });
+    });
+}
+
+void Canvas::land()
+{
+    const auto to = std::exchange(m_ahead, {});
+    if (!to || !endless())
+        return;
+    if (busy())
+        return m_settle.start(400);
+    // Inzwischen ging es weiter: Die Ansicht bleibt, wo sie ist
+    const inf::Sight s = inf::sight(viewFrame(), *to);
+    reseat(*to);
+    if (s.k == 1 && s.at.isNull())
+        return;
+    m_scale = std::abs(s.k - 1) < 1e-9 ? restScale() : restScale() / s.k;
+    m_off = s.at * m_scale - QPointF(m_mid);
+    if (m_scale != restScale())
+        m_settle.start(110);
+    requestTiles();
+    update();
+    emit viewChanged();
+}
+
+QSet<quint64> Canvas::selectedIds() const
+{
+    QSet<quint64> l;
+    for (const ItemPtr &i : m_sel.items)
+        l << i->id;
+    return l;
+}
+
+void Canvas::reseat(const inf::Frame &f)
+{
+    m_ahead.reset();
+    const inf::Frame old = *m_doc->sheet().frame();
+    const quint64 id = m_doc->page(0).id;
+    const inf::Sight s = inf::sight(old, f);
+    m_ghosts.prepend({id, 1, {}});
+    for (Ghost &g : m_ghosts) {
+        g.at = s.at + g.at * s.k;
+        g.k *= s.k;
+    }
+    // Weit entfernte Stufen helfen nicht mehr
+    for (qsizetype i = m_ghosts.size() - 1; i >= 0; --i)
+        if (const Ghost &g = m_ghosts[i]; i >= 6 || !(g.k > 1 / 80.0 && g.k < 80) || !(std::abs(g.at.x()) < 1e8 && std::abs(g.at.y()) < 1e8)) {
+            m_tiles.invalidatePage(g.page);
+            m_ghosts.removeAt(i);
+        }
+    m_doc->lookAt(f, selectedIds());
+    m_mid = freeDev().center().toPoint();
+    m_scale = m_tileScale = restScale();
+    m_prevTileScale = 0;
+    m_off = -QPointF(m_mid);
+    m_shownOf.reset();
+    m_sized.clear();
+    m_placed = {};
+    m_viewBefore.scale = 0;
+    if (hasSelection()) {
+        m_sel.page = m_doc->page(0).id;
+        reselect();
+        // Von einer winzigen Auswahl sähe man nur noch die Griffe
+        if (const QRectF b = around(m_sel.items); hasSelection() && std::max(b.width(), b.height()) * m_scale < 6 * dpr())
+            clearSelection();
+    }
+    requestTiles();
+    update();
+    emit viewChanged();
+}
+
+void Canvas::reselect()
+{
+    if (m_sel.items.isEmpty())
+        return;
+    QHash<quint64, ItemPtr> now;
+    for (const ItemPtr &i : std::as_const(m_sel.items))
+        now.insert(i->id, nullptr);
+    if (m_sel.page == m_doc->page(0).id)
+        for (const ItemPtr &i : m_doc->page(0).items)
+            if (const auto n = now.find(i->id); n != now.end() && !i->fixed)
+                *n = i;
+    ItemList l;
+    for (const ItemPtr &i : std::as_const(m_sel.items))
+        if (const ItemPtr &n = now[i->id])
+            l << n;
+    if (l == m_sel.items)
+        return;
+    if (l.size() < m_sel.items.size())
+        return clearSelection(); // nie nur einen Teil: Verschieben risse ihn aus dem Rest heraus
+    m_sel.items = l;
+    update();
+    emit selectionChanged();
+}
+
+void Canvas::recenter()
+{
+    const QPoint c = freeDev().center().toPoint();
+    const bool all = m_all;
+    m_off -= QPointF(c - m_mid);
+    m_mid = c;
+    if (all && !busy())
+        showAll(false);
+    else
+        requestTiles();
+    emit viewChanged();
+}
+
+inf::Frame Canvas::framed(const inf::Frame &f, const QRectF &box) const
+{
+    // Mit etwas Rand, aber nichts größer, als es gezeichnet wurde
+    const double m = 36 * dpr();
+    const QSizeF room = freeDev().adjusted(m, m, -m, -m).size().expandedTo({100, 100}) / restScale();
+    return f.at(box.center()).scaled(std::max({1.0, box.width() / room.width(), box.height() / room.height()}));
+}
+
+void Canvas::showAll(bool smooth)
+{
+    if (!endless())
+        return;
+    if (m_all && smooth && m_back) {
+        const inf::Frame to = *m_back;
+        return flyTo(to);
+    }
+    inf::Frame f;
+    QRectF box;
+    if (m_doc->world().extent(f, box))
+        f = framed(f, box);
+    if (!m_all)
+        m_back = viewFrame();
+    const auto back = m_back;
+    flyTo(f, smooth);
+    m_back = back;
+    if (m_flying)
+        connect(m_glide, &QAbstractAnimation::finished, this, [this] { m_all = true; });
+    else
+        m_all = true;
+}
+
+void Canvas::flyTo(const inf::Frame &to, bool smooth)
+{
+    if (!endless())
+        return;
+    finishEditing();
+    endCrop();
+    cancelAction();
+    m_fling.stop();
+    if (m_glide)
+        m_glide->stop();
+    m_flying = false;
+    const inf::Frame from = viewFrame();
+    // Zwischen zwei Ansichten gibt es genau einen Punkt, der auf dem Bildschirm stehen bleibt. Um ihn wird gezoomt.
+    const inf::Sight out = inf::sight(to, from), in = inf::sight(from, to);
+    const bool wide = out.k > 1;
+    const double k = wide ? in.k : out.k;                      // höchstens 1
+    const QPointF still = (wide ? in.at : out.at) / (1 - k);   // von der Mitte aus gemessen
+    const double turns = std::log2(k);                         // so oft verdoppelt oder halbiert sich der Maßstab
+    const QPointF anchor = QPointF(freeDev().center().toPoint()) + still * restScale();
+    if (!smooth || !theme::animated() || !isVisible() || turns > -0.02 || !(std::hypot(still.x(), still.y()) * restScale() < 30000)) {
+        reseat(to);
+        clearLive();
+        return;
+    }
+    m_flying = true;
+    if (m_doc->world().count() >= 3000) // bis zur Ankunft ist es fertig
+        m_doc->sheet().prepare(m_doc->world(), to, selectedIds(), {});
+    m_glide = new QVariantAnimation(this);
+    m_glide->setDuration(int(std::min(260 - 45 * turns, 1500.0)));
+    m_glide->setEasingCurve(QEasingCurve::InOutCubic);
+    m_glide->setStartValue(0.0);
+    m_glide->setEndValue(1.0);
+    connect(m_glide, &QVariantAnimation::valueChanged, this, [this, wide, turns, anchor, was = 0.0](const QVariant &v) mutable {
+        const double t = v.toDouble();
+        if (!endless() || t <= was)
+            return;
+        double left = (wide ? turns : -turns) * (t - was);
+        was = t;
+        // Auch ein sehr weiter Flug bleibt in Reichweite der Kommazahlen
+        for (; std::abs(left) > 40; left -= std::copysign(40, left))
+            setScale(m_scale * std::exp2(std::copysign(40, left)), anchor);
+        setScale(m_scale * std::exp2(left), anchor);
+    });
+    connect(m_glide, &QAbstractAnimation::stateChanged, this, [this](QAbstractAnimation::State s) {
+        if (s == QAbstractAnimation::Stopped) {
+            m_flying = false;
+            m_settle.start(60);
+        }
+    });
+    connect(m_glide, &QAbstractAnimation::finished, this, [this, to] {
+        if (endless())
+            reseat(to); // genau dorthin
+    });
+    m_glide->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+ItemPtr Canvas::picture(const Item &clip) const
+{
+    Item it = clip;
+    it.image = renderClip(clip, std::clamp(2400 / std::max({clip.clipRect.width(), clip.clipRect.height(), 1.0}), 1.0, 6.0), 2400);
+    QBuffer b(&it.imageData);
+    b.open(QIODevice::WriteOnly);
+    it.image.save(&b, "PNG");
+    it.type = ItemType::Image;
+    it.crop = {0, 0, 1, 1};
+    it.clipSrc.reset();
+    return finalize(std::move(it));
 }
 
 // ================================================================ Suche

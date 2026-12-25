@@ -69,6 +69,7 @@ public:
     void find(const QString &needle, int page, int nth);
     void showContents();
     void openTab(int tab);              // 0 Seiten, 1 Inhalt, 2 Suche
+    void setEndless(bool on);           // ohne Seiten bleibt nur die Suche
     QVector<int> selectedPages() const;  // leer, wenn nichts markiert
     PageGrid *grid() const { return m_pages; }
 
@@ -99,6 +100,8 @@ private:
     struct Hit {
         quint64 page;
         QVector<QRectF> rects;
+        inf::FramePtr frame;            // auf der endlosen Fläche: rects gelten darin
     };
     QVector<Hit> m_hits;
+    int m_before = -1;                  // Reiter vor setEndless()
 };

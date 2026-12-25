@@ -372,6 +372,14 @@ IconButton *Dock::add(IconButton *b)
     return b;
 }
 
+void Dock::setShown(QWidget *w, bool on)
+{
+    if (w->isHidden() != on)
+        return;
+    w->setVisible(on);
+    place();
+}
+
 void Dock::addLine() { m_parts << Part{nullptr}; }
 
 void Dock::addTray()
@@ -410,7 +418,7 @@ void Dock::place()
         for (const Part &p : std::as_const(m_parts)) {
             if (!p.w) {
                 s += kLine;
-            } else if (auto *b = qobject_cast<IconButton *>(p.w)) {
+            } else if (auto *b = qobject_cast<IconButton *>(p.w); b && !b->isHidden()) {
                 b->setCaption(cap);
                 b->setSize(size);
                 s += (v ? b->sizeHint().height() : b->sizeHint().width()) + 1;
@@ -442,7 +450,7 @@ void Dock::place()
         } else if (p.w == m_tray) {
             m_tray->setGeometry(rectAt(pos, tray, kThick - 2));
             pos += tray;
-        } else {
+        } else if (!p.w->isHidden()) {
             const QSize s = p.w->sizeHint();
             const int len = v ? s.height() : s.width();
             p.w->setGeometry(rectAt(pos, len, v ? s.width() : s.height()));

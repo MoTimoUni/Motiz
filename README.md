@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.1.4_amd64.deb
+sudo apt install ./motiz_1.2.0_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
@@ -62,6 +62,8 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 | Handballen | wird ignoriert, solange der Stift in der Nähe ist; hat er das Papier kurz vorher verrutscht, springt es zurück |
 
 - **Neue Notiz:** auf der Startseite das Papier antippen. „Anpassen“ stellt Linienabstand, Farbe und Größe ein.
+- **Infinity:** eine Fläche ohne Seiten und ohne Rand, auf der Startseite neben den Papieren. Zwei Finger oder das Mausrad zoomen so weit hinein und hinaus, wie du willst; der Stift bleibt dabei auf dem Bildschirm immer gleich dick. So passt in den Punkt auf dem i noch eine ganze Zeichnung. Unten neben der Vergrößerung: „Alles zeigen“ und mit nochmal Tippen zurück. Ein Tipp auf die Vergrößerung merkt sich Stellen und bringt dich wieder hin. Auch das ist eine PDF: Andere Programme zeigen darin den Überblick.
+- **Papier ändern:** Lange auf das Papier drücken (oder Rechtsklick), „Papier“: Muster, Abstand und Farbe lassen sich auch nachträglich wechseln, für eine Seite oder alle.
 - **Eigene Farben:** Der bunte Punkt öffnet die Farbpalette, beim Papier wie bei Stiften und Text. Die Pipette darin nimmt eine Farbe vom Bildschirm, auch aus anderen Programmen (in Firefox und Safari nur aus Motiz).
 - **Stifte:** antippen wählt aus, nochmal antippen öffnet Farbe, Stärke, Deckkraft und Stiftart: Kugelschreiber, Füller, Kalligrafie, Pinsel, Bleistift, Textmarker. Halten und ziehen sortiert sie um, „+“ legt weitere an.
 - **Werkzeugleiste:** am Griff an einen anderen Rand ziehen. Links oder rechts bleibt mehr Höhe für das Papier.

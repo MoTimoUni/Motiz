@@ -103,6 +103,12 @@ class TestUiCrawl : public QObject {
         u.open(foreignPdf(3));
         u.drag({100, 100}, {200, 120}); // mit der Maus: nach dem Stift wären Eingaben kurz gesperrt
     }
+    static void endless(Ui &u)
+    {
+        u.w->newEndless();
+        QTest::qWait(30);
+        u.drag({-100, -100}, {100, 20});
+    }
 
 private slots:
     void initTestCase()
@@ -153,18 +159,24 @@ private slots:
     {
         explore(document, {}, "Dokument", 1);
         QVERIFY(m_taps > 20);
+        explore(endless, {}, "Infinity", 1);
+        QVERIFY(m_taps > 40);
     }
     void documentMenus_data()
     {
         QTest::addColumn<QString>("button");
+        QTest::addColumn<bool>("wide");
         for (const char *b : {"btn-menu", "btn-status", "btn-insert", "btn-plus", "pill-page", "pill-zoom"})
-            QTest::newRow(b) << b;
+            QTest::newRow(b) << b << false;
+        for (const char *b : {"btn-menu", "btn-insert", "pill-zoom"})
+            QTest::addRow("Infinity %s", b) << b << true;
     }
     void documentMenus()
     {
         QFETCH(QString, button);
+        QFETCH(bool, wide);
         explore([=](Ui &u) {
-            document(u);
+            wide ? endless(u) : document(u);
             QTest::mouseClick(u.w->findChild<QWidget *>(button), Qt::LeftButton);
         }, {}, "Dokument > " + button, 2);
         QVERIFY(m_taps > 0);
@@ -198,6 +210,12 @@ private slots:
             u.t()->setTool(Tool::Select);
             u.c()->selectAll();
         }, {}, "Auswahl", 2);
+        explore([](Ui &u) {
+            endless(u);
+            u.t()->setTool(Tool::Select);
+            u.c()->selectAll();
+            QTest::qWait(30);
+        }, {}, "Auswahl in Infinity", 2);
     }
     void settingsPages_data()
     {
@@ -251,16 +269,20 @@ private slots:
     void monkey_data()
     {
         QTest::addColumn<int>("seed");
+        QTest::addColumn<bool>("wide");
         const int n = std::max(1, qEnvironmentVariableIntValue("NB_MONKEYS") ? qEnvironmentVariableIntValue("NB_MONKEYS") : 4);
         const int first = qEnvironmentVariableIntValue("NB_SEED");
         for (int i = 0; i < n; ++i)
-            QTest::addRow("%d", first + i) << first + i;
+            QTest::addRow("%d", first + i) << first + i << false;
+        for (int i = 0; i < n; ++i)
+            QTest::addRow("Infinity %d", first + i) << first + i << true;
     }
     void monkey()
     {
         QFETCH(int, seed);
+        QFETCH(bool, wide);
         Ui u;
-        document(u);
+        wide ? endless(u) : document(u);
         QRandomGenerator rnd(seed);
         int steps = 0;
         const auto rand = [&](int n) { return int(rnd.bounded(std::max(1, n))); };
@@ -289,6 +311,13 @@ private slots:
                 return u.note();
             const int what = rand(100);
             const QPoint a = point(), b = point();
+            if (wide && u.d() && u.d()->endless() && rand(4) == 0) { // weit hinein und hinaus
+                const int by = rand(2) ? 120 : -120;
+                for (int i = rand(30); i >= 0; --i) {
+                    QWheelEvent e(u.c()->mapFrom(u.w.get(), a), u.w->mapToGlobal(a), {}, {0, by}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QApplication::sendEvent(u.c(), &e);
+                }
+            }
             fprintf(stderr, "Schritt %d: Art %d bei %d,%d nach %d,%d\n", steps, what, a.x(), a.y(), b.x(), b.y());
             QWindow *win = u.w->windowHandle();
             if (what < 45) { // ein Knopf, damit nicht alles ins Leere geht
