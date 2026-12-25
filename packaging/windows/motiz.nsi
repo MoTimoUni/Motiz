@@ -32,7 +32,8 @@ VIProductVersion "${VERSION}.0"
   VIAddVersionKey /LANG=${lang} "ProductName" "Motiz"
   VIAddVersionKey /LANG=${lang} "FileDescription" "${description}"
   VIAddVersionKey /LANG=${lang} "FileVersion" "${VERSION}"
-  VIAddVersionKey /LANG=${lang} "LegalCopyright" "MuPDF: AGPL-3.0"
+  VIAddVersionKey /LANG=${lang} "LegalCopyright" "Copyright (C) 2026 MoTimo. AGPL-3.0-or-later"
+  VIAddVersionKey /LANG=${lang} "CompanyName" "MoTimo"
 !macroend
 !insertmacro VERSIONINFO 1033 "Motiz Setup"
 !insertmacro VERSIONINFO 1031 "Motiz installieren"
@@ -147,6 +148,8 @@ Section
   WriteRegStr HKCU "${UNINST}" "DisplayName" "Motiz"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\motiz.exe"
+  WriteRegStr HKCU "${UNINST}" "Publisher" "MoTimo"
+  WriteRegStr HKCU "${UNINST}" "URLInfoAbout" "https://motiz.piepwatch.de"
   WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\Entfernen.exe"'
   WriteRegStr HKCU "${UNINST}" "QuietUninstallString" '"$INSTDIR\Entfernen.exe" /S'

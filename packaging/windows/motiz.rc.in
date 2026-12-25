@@ -10,7 +10,9 @@ BEGIN
   BEGIN
     BLOCK "040704B0"
     BEGIN
+      VALUE "CompanyName", "MoTimo"
       VALUE "FileDescription", "Motiz"
+      VALUE "LegalCopyright", "Copyright (C) 2026 MoTimo. AGPL-3.0-or-later"
       VALUE "ProductName", "Motiz"
       VALUE "FileVersion", "@PROJECT_VERSION@"
       VALUE "ProductVersion", "@PROJECT_VERSION@"

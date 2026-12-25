@@ -72,7 +72,10 @@ public:
 private:
     FilePicker(QWidget *w, Mode m, const QString &title, const QString &start, const std::function<void(const QString &)> &done);
     void fill();
-    void accept(const QString &path);
+    void showPath();
+    bool eventFilter(QObject *o, QEvent *e) override;
+    void openSystemDialog();              // Explorer unter Windows
+    void accept(const QString &path, bool replace = false);
     Mode m_mode;
     std::function<void(const QString &)> m_f;
     QString m_dir;

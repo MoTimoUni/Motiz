@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Beschreibung für Discover, GNOME Software und andere: Name, Autor, Lizenz, Text und Bilder.
+     Prüfen: appstreamcli validate. Ohne pkgname zeigt Discover das installierte Paket nicht als Programm. -->
+<component type="desktop-application">
+  <id>de.piepwatch.motiz</id>
+  <pkgname>motiz</pkgname>
+  <launchable type="desktop-id">motiz.desktop</launchable>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Motiz</name>
+  <developer id="de.piepwatch">
+    <name>MoTimo</name>
+  </developer>
+  <summary>Write on PDFs with your pen and take notes</summary>
+  <summary xml:lang="de">Mit dem Stift in PDFs schreiben und Notizen anlegen</summary>
+  <description>
+    <p>Motiz is a note-taking app for tablet, pen and touch. Open your lecture notes, write in the margin, highlight, draw, and close them again. Motiz saves by itself, as a perfectly normal PDF, so your notes show up in every other PDF app, too.</p>
+    <p xml:lang="de">Motiz ist ein Notizprogramm für Tablet, Stift und Finger. Öffne ein Skript, schreib an den Rand, markiere, zeichne und schließ es wieder. Motiz speichert von selbst, als ganz normale PDF. Deine Notizen zeigt also auch jedes andere PDF-Programm an.</p>
+    <ul>
+      <li>Write, highlight and erase right on your PDFs, with extra room for notes next to the page</li>
+      <li xml:lang="de">Direkt in PDFs schreiben, markieren und radieren, mit Platz für Notizen neben der Seite</li>
+      <li>Grid, lined, dotted, blank, Cornell and music paper for your own notes</li>
+      <li xml:lang="de">Kariertes, liniertes, gepunktetes und leeres Papier, Cornell und Notenlinien für eigene Notizen</li>
+      <li>Two to four slides on one sheet, with space to take notes</li>
+      <li xml:lang="de">Zwei bis vier Folien auf einem Blatt, mit Platz zum Mitschreiben</li>
+      <li>Table of contents, bookmarks and a search through all your notes</li>
+      <li xml:lang="de">Inhaltsverzeichnis, Lesezeichen und eine Suche in allen Notizen</li>
+    </ul>
+    <p>No account, no ads, no analytics.</p>
+    <p xml:lang="de">Ohne Konto, ohne Werbung, ohne Auswertung.</p>
+  </description>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <url type="homepage">https://motiz.piepwatch.de</url>
+  <url type="bugtracker">https://github.com/MoTimoUni/Motiz/issues</url>
+  <url type="vcs-browser">https://github.com/MoTimoUni/Motiz</url>
+  <url type="donation">https://ko-fi.com/motimo</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Write in the margin of a PDF</caption>
+      <caption xml:lang="de">An den Rand einer PDF schreiben</caption>
+      <image type="source" width="1600" height="900">https://motiz.piepwatch.de/bilder/en/fenster-1600.webp</image>
+      <image type="source" width="1600" height="900" xml:lang="de">https://motiz.piepwatch.de/bilder/de/fenster-1600.webp</image>
+    </screenshot>
+  </screenshots>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+    <control>tablet</control>
+  </supports>
+  <provides>
+    <binary>motiz</binary>
+    <mediatype>application/pdf</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@PROJECT_VERSION@" date="@NB_DATE@"/>
+  </releases>
+</component>

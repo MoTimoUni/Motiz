@@ -365,6 +365,8 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
     row->addWidget(m_up);
     m_crumb = new QLabel;
     m_crumb->setObjectName("heading");
+    m_crumb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_crumb->installEventFilter(this);
     row->addWidget(m_crumb, 1);
     m_mk = new IconButton("newfolder", tr("Neuer Ordner"));
     connect(m_mk, &QAbstractButton::clicked, this, [this] {
@@ -376,6 +378,14 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
     });
     row->addWidget(m_mk);
     m_mk->setVisible(m == Folder || m == Save);
+#ifdef Q_OS_WIN
+    auto *system = new TextButton(tr("Explorer"), TextButton::Tonal, "external");
+#else
+    auto *system = new TextButton(tr("Dateimanager"), TextButton::Tonal, "external");
+#endif
+    system->setObjectName("pick-system");
+    connect(system, &QAbstractButton::clicked, this, &FilePicker::openSystemDialog);
+    row->addWidget(system);
     right->addLayout(row);
     m_grid = new FileGrid(false);
     right->addWidget(m_grid, 1);
@@ -408,6 +418,57 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
         enter(QFileInfo(dir).isDir() ? dir : l[m == Pdf ? 1 : 0].path);
 }
 
+static const QStringList &imagePatterns()
+{
+    static const QStringList l{"*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.svg"};
+    return l;
+}
+
+void FilePicker::openSystemDialog()
+{
+    auto *d = new QFileDialog(window());
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    if (m_mode == Folder)
+        d->setFileMode(QFileDialog::Directory);
+    else if (m_mode == Save)
+        d->setAcceptMode(QFileDialog::AcceptSave);
+    else
+        d->setFileMode(QFileDialog::ExistingFile);
+    if (m_mode == Image)
+        d->setNameFilter(tr("Bilder") + " (" + imagePatterns().join(' ') + ")");
+    else if (m_mode != Folder)
+        d->setNameFilter("PDF (*.pdf)");
+    // Unter „Zuletzt“ gibt es keinen Ordner: dann dort, wo zuletzt etwas geholt wurde
+    const QString last = m_dir.isEmpty() ? QSettings().value("pick/pdf").toString() : m_dir;
+    d->setDirectory(QFileInfo(last).isDir() ? last : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    if (m_mode == Save) {
+        d->setDefaultSuffix("pdf");
+        d->selectFile(sys::safeName(m_name->text()));
+    }
+    connect(d, &QFileDialog::fileSelected, this, [this](const QString &f) {
+        if (f.isEmpty())
+            return;
+        m_dir = QDir::cleanPath(m_mode == Folder ? f : QFileInfo(f).path());
+        accept(QDir::cleanPath(f), true); // Ersetzen hat dort schon nachgefragt
+    });
+    d->open();
+}
+
+// Ist der Pfad zu lang, fällt vorn etwas weg: Wichtig ist der Ordner, in dem man gerade steht
+void FilePicker::showPath()
+{
+    const QString t = m_dir.isEmpty() ? tr("Zuletzt benutzt") : shortPath(m_dir);
+    m_crumb->ensurePolished();
+    m_crumb->setText(m_crumb->fontMetrics().elidedText(t, Qt::ElideLeft, m_crumb->width()));
+}
+
+bool FilePicker::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == m_crumb && e->type() == QEvent::Resize)
+        showPath();
+    return Sheet::eventFilter(o, e);
+}
+
 void FilePicker::enter(const QString &dir)
 {
     m_dir = dir.isEmpty() ? dir : QDir::cleanPath(dir);
@@ -417,7 +478,6 @@ void FilePicker::enter(const QString &dir)
 
 void FilePicker::fill()
 {
-    static const QStringList images = {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.svg"};
     // Der engste passende Ort wird hervorgehoben
     TextButton *best = nullptr;
     int len = -1;
@@ -435,19 +495,19 @@ void FilePicker::fill()
         for (const QString &p : recentFiles())
             l << QFileInfo(p);
     } else {
-        l = listFolder(m_dir, m_mode == Image ? images : m_mode == Folder ? QStringList{} : QStringList{"*.pdf"});
+        l = listFolder(m_dir, m_mode == Image ? imagePatterns() : m_mode == Folder ? QStringList{} : QStringList{"*.pdf"});
     }
     m_up->setVisible(!m_dir.isEmpty() && !QDir(m_dir).isRoot());
-    m_crumb->setText(m_dir.isEmpty() ? tr("Zuletzt benutzt") : shortPath(m_dir));
+    showPath();
     m_grid->setFiles(l);
     m_grid->setVisible(!l.isEmpty());
     m_empty->setVisible(l.isEmpty());
     m_empty->setText(m_mode == Image ? tr("Hier sind keine Bilder.") : m_mode == Folder ? tr("Hier sind keine weiteren Ordner.") : tr("Hier sind keine PDFs."));
 }
 
-void FilePicker::accept(const QString &path)
+void FilePicker::accept(const QString &path, bool replace)
 {
-    if (m_mode == Save && QFileInfo::exists(path) &&
+    if (m_mode == Save && !replace && QFileInfo::exists(path) &&
         !Sheet::confirm(this, tr("Datei ersetzen?"), tr("„%1“ gibt es hier schon.").arg(QFileInfo(path).fileName()), tr("Ersetzen"), true))
         return;
     if (!m_dir.isEmpty() && m_mode != Save)

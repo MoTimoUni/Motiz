@@ -697,6 +697,100 @@ private slots:
         u.d()->setTemplate({c}, t);
         QCOMPARE(u.d()->page(c).tpl.kind, Template::Dots);
     }
+    // „Explorer“ in der Dateiauswahl: das Fenster des Systems, danach geht es weiter wie sonst
+    void systemFileDialog()
+    {
+        Ui u;
+        const QString dir = u.dir.path() + "/Woanders";
+        QVERIFY(QDir().mkpath(dir));
+        for (const char *n : {"a.pdf", "b.pdf"}) {
+            QFile f(dir + "/" + n);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(foreignPdf(2)) > 0);
+        }
+        QStringList got;
+        const auto open = [&](FilePicker::Mode m, const QString &start) {
+            FilePicker::choose(u.w.get(), m, "Auswahl", start, [&got](const QString &f) { got << f; });
+            QTest::qWait(30);
+            u.touchTap(u.mid(Sheet::active()->findChild<QWidget *>("pick-system")));
+            QFileDialog *d = nullptr;
+            (void)QTest::qWaitFor([&] { return (d = u.w->findChild<QFileDialog *>()) && d->isVisible(); }, 3000);
+            return d;
+        };
+        const auto finish = [&](QFileDialog *d, const QString &file) {
+            QPointer<QFileDialog> p = d;
+            d->findChild<QLineEdit *>("fileNameEdit")->setText(QDir::toNativeSeparators(file));
+            QMetaObject::invokeMethod(d, "accept");
+            return QTest::qWaitFor([&] { return !p && !Sheet::active(); }, 3000);
+        };
+        // Abbrechen führt zurück zur Auswahl
+        QPointer<QFileDialog> d = open(FilePicker::Pdf, dir);
+        QVERIFY(d);
+        QCOMPARE(QDir(d->directory()).absolutePath(), QDir(dir).absolutePath());
+        QCOMPARE(d->nameFilters(), QStringList{"PDF (*.pdf)"});
+        d->reject();
+        QTRY_VERIFY(!d);
+        QVERIFY(Sheet::active());
+        QVERIFY(got.isEmpty());
+        Sheet::active()->done();
+        // PDF: Pfad kommt an, der Ordner ist fürs nächste Mal gemerkt
+        d = open(FilePicker::Pdf, u.dir.path());
+        QVERIFY(d);
+        d->setDirectory(dir);
+        QVERIFY(finish(d, dir + "/b.pdf"));
+        QCOMPARE(got, QStringList{dir + "/b.pdf"});
+        QCOMPARE(QSettings().value("pick/pdf").toString(), dir);
+        // Unter „Zuletzt“ beginnt es in diesem Ordner
+        StartPage::addRecent(dir + "/a.pdf");
+        QSettings().remove("pick/pdf");
+        d = open(FilePicker::Pdf, {});
+        QVERIFY(d);
+        QCOMPARE(qobject_cast<FilePicker *>(Sheet::active())->folder(), QString());
+        QVERIFY(d->directory().exists());
+        d->reject();
+        QTRY_VERIFY(!d);
+        Sheet::active()->done();
+        // Bild, Ordner
+        d = open(FilePicker::Image, dir);
+        QVERIFY(d);
+        QVERIFY(d->nameFilters().first().contains("*.webp"));
+        d->reject();
+        QTRY_VERIFY(!d);
+        Sheet::active()->done();
+        got.clear();
+        d = open(FilePicker::Folder, u.dir.path());
+        QVERIFY(d);
+        QCOMPARE(d->fileMode(), QFileDialog::Directory);
+        QVERIFY(finish(d, dir));
+        QCOMPARE(got, QStringList{dir});
+        // Speichern: Name samt Endung, ohne zweite Rückfrage
+        got.clear();
+        d = open(FilePicker::Save, dir + "/Neu.pdf");
+        QVERIFY(d);
+        QCOMPARE(d->acceptMode(), QFileDialog::AcceptSave);
+        QCOMPARE(QFileInfo(d->selectedFiles().value(0)).completeBaseName(), QString("Neu"));
+        QVERIFY(finish(d, dir + "/Neu"));
+        QCOMPARE(got, QStringList{dir + "/Neu.pdf"});
+    }
+    // Der Knopf passt auch ins schmale Fenster und neben einen langen Pfad
+    void systemButtonFits()
+    {
+        for (const QSize s : {QSize(1280, 860), QSize(560, 900), QSize(420, 800)}) {
+            Ui u(s);
+            const QString deep = paths::library() + "/Wintersemester 2026/Naturwissenschaften/Biologie und Chemie/Vorlesungen und Skripte";
+            QVERIFY(QDir().mkpath(deep));
+            for (FilePicker::Mode m : {FilePicker::Pdf, FilePicker::Save}) {
+                auto *f = FilePicker::choose(u.w.get(), m, m == FilePicker::Save ? "Kopie speichern" : "PDF öffnen", m == FilePicker::Save ? deep + "/Mitschrift.pdf" : deep, [](const QString &) {});
+                QTest::qWait(300);
+                auto *b = f->findChild<QWidget *>("pick-system");
+                QVERIFY(f->findChild<QLabel *>("heading")->text().endsWith("Skripte")); // der Ordner selbst bleibt lesbar
+                const QRect r(b->mapTo(u.w.get(), QPoint()), b->size());
+                u.shot(QStringLiteral("explorer-%1-%2").arg(s.width()).arg(m == FilePicker::Save ? "speichern" : "pdf"));
+                QVERIFY2(u.w->rect().adjusted(12, 0, -12, 0).contains(r), qPrintable(QStringLiteral("%1: %2 bis %3").arg(s.width()).arg(r.left()).arg(r.right())));
+                f->done();
+                QTest::qWait(50);
+            }
+        }
+    }
     void holdPenAndDoubleTap()
     {
         Ui u;

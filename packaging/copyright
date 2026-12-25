@@ -11,7 +11,7 @@ Motiz ist freie Software: Du darfst es nach den Regeln der AGPL (Version 3 oder 
 weitergeben und verändern. Es kommt ohne jede Gewährleistung.
 
 Quelltext / source code: https://github.com/MoTimoUni/Motiz
-Lizenztext / license:    https://www.gnu.org/licenses/agpl-3.0.html
+Lizenztext / license:    https://www.gnu.org/licenses/agpl-3.0.html (liegt auch bei / also included)
 
 Weitere Bestandteile / other components: MuPDF (Artifex Software, AGPL-3 oder neuer), Qt 6 (LGPL-3),
 Schrift Inter und Schrift Noto (SIL Open Font License 1.1).

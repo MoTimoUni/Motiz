@@ -34,6 +34,10 @@ if ($Alt) {
 $p = Start-Process $Setup -ArgumentList '/S' -Wait -PassThru
 Pruefe ($p.ExitCode -eq 0 -and (Test-Path "$app\motiz.exe")) 'installiert'
 Pruefe (Test-Path "$menue\Motiz.lnk") 'Eintrag im Startmenü'
+$angaben = (Get-Item "$app\motiz.exe").VersionInfo
+Pruefe ($angaben.CompanyName -eq 'MoTimo' -and $angaben.LegalCopyright -like '*AGPL-3.0*') "Hersteller und Lizenz: $($angaben.CompanyName), $($angaben.LegalCopyright)"
+Pruefe ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Motiz').Publisher -eq 'MoTimo') 'Hersteller steht bei den installierten Apps'
+Pruefe ((Test-Path "$app\LIZENZEN.txt") -and (Test-Path "$app\Lizenzen\AGPL-3.0.txt")) 'Lizenztexte liegen bei'
 $r = Start-Process "$app\rclone.exe" -ArgumentList 'version' -Wait -PassThru -NoNewWindow
 Pruefe ($r.ExitCode -eq 0) 'rclone startet'
 Pruefe (Test-Path "$app\tls\*.dll") 'kann verschlüsselt nach neuen Versionen fragen'

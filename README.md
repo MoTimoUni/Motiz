@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.1.0_amd64.deb
+sudo apt install ./motiz_1.1.1_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
@@ -62,6 +62,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Werkzeugleiste:** am Griff an einen anderen Rand ziehen. Links oder rechts bleibt mehr Höhe für das Papier.
 - **Schnellkreis:** antippen klappt ihn auf und zu, ziehen verschiebt ihn. Innen liegen Aktionen, außen deine Stifte, ganz außen die Strichstärke. Lange auf ein inneres Feld drücken belegt es neu.
 - **Einfügen** (blauer Knopf in der Leiste): neue Seite, Notizplatz, Tabelle, Bild, PDF-Seiten, Ausschnitt.
+- **Datei aussuchen:** Links stehen die üblichen Orte. „Explorer“ rechts oben (unter Linux „Dateimanager“) öffnet stattdessen das gewohnte Fenster des Systems, auch beim Speichern und bei Ordnern.
 - **Dateien hineinziehen:** Bilder landen dort, wo du sie loslässt, mehrere nebeneinander. Bei einer PDF fragt Motiz, ob es sie öffnen, ihre Seiten einfügen oder sie als Bild auf die Seite legen soll. Kopieren im Dateimanager und Strg+V geht genauso.
 - **PDF-Seiten:** Nach der Dateiauswahl tippst du die Seiten an, die du brauchst, oder schreibst „1-3, 8“.
 - **Folien mit Platz zum Mitschreiben:** Beim Einfügen von PDF-Seiten unten „2, 3 oder 4 pro Blatt“ wählen. Zwei Folien stehen groß untereinander mit Zeilen darunter, drei oder vier links mit Platz daneben. Das Papier ist das deiner Notiz.
