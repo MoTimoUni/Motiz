@@ -171,10 +171,12 @@ void Settings::look(QVBoxLayout *v)
         QSettings().setValue("wheel/visible", on);
         emit wheelVisible(on);
     });
+#ifndef Q_OS_WASM
     sw(tr("Große Fensterknöpfe"), tr("Fenster ablegen, verkleinern und schließen direkt in der Kopfzeile. Aus: Rahmen des Systems."), frame::own(), [this](bool on) {
         frame::setOwn(on);
         emit frameChanged();
     });
+#endif
     v->addWidget(heading(tr("Sprache")));
     static const QStringList languages = {"", "de", "en"};
     auto *words = new Segments({tr("Automatisch"), "Deutsch", "English"}, std::max<int>(0, int(languages.indexOf(lang::chosen()))));
@@ -192,6 +194,13 @@ void Settings::look(QVBoxLayout *v)
 
 void Settings::storage(QVBoxLayout *v, SyncService *sync)
 {
+#ifdef Q_OS_WASM
+    Q_UNUSED(sync)
+    v->addWidget(heading(tr("Wo deine Notizen liegen")));
+    v->addWidget(dimLabel(tr("In diesem Browser auf diesem Gerät. Nichts davon geht an einen Server. Löschst du die Browserdaten, sind auch die Notizen weg.")));
+    v->addWidget(dimLabel(tr("Mit Chrome oder Edge schreibt Motiz auch in die PDF, die du von deinem Gerät geöffnet hast. Mit anderen Browsern lädst du sie über das Menü herunter.")));
+    return;
+#endif
     v->addWidget(heading(tr("Ordner für eigene Notizen")));
     auto *lib = new TextButton(shortPath(paths::library()), TextButton::Tonal, "folder");
     lib->setLeft(true);

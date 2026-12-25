@@ -79,7 +79,7 @@ QImage TileRenderer::renderBase(const PageState &pg, double scale, const QRect &
     if (pg.src && !pg.blank) {
         img = pg.src->render(pg.srcPage, scale, dev, pg.rot);
     } else {
-        img = QImage(dev.size(), QImage::Format_RGB32);
+        img = QImage(dev.size(), kPaperFormat);
         img.fill(Qt::white);
     }
     const DrawOps bg = backgroundOps(pg);

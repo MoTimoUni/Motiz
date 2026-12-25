@@ -5,12 +5,20 @@
 #include "model/DocState.h"
 
 #include <QHash>
+#include <QImage>
 #include <QMutex>
 #include <atomic>
 #include <functional>
 #include <list>
 #include <memory>
 #include <optional>
+
+// Bildformat der gerechneten Seiten: das der Zeichenfläche, damit sie sich ohne Umrechnen kopieren lassen
+#ifdef Q_OS_WASM
+constexpr QImage::Format kPaperFormat = QImage::Format_RGBX8888;
+#else
+constexpr QImage::Format kPaperFormat = QImage::Format_RGB32;
+#endif
 
 // Gedruckter Text zum Suchen: Umbrüche wie Leerzeichen, Trennstriche am Zeilenende weg. index: Stelle im Original
 QString searchable(const QString &text, QVector<int> *index = nullptr);

@@ -81,7 +81,11 @@ QString sys::rcloneMissing()
 void sys::loadFonts()
 {
     static const bool once = [] {
+#ifdef Q_OS_WASM
+        const QDir d("/fonts");
+#else
         const QDir d(QCoreApplication::applicationDirPath() + "/fonts");
+#endif
         for (const QString &f : d.entryList({"*.ttf", "*.otf"}, QDir::Files))
             QFontDatabase::addApplicationFont(d.filePath(f));
         return true;

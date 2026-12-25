@@ -1,0 +1,92 @@
+// Lädt Motiz: holt vorher die Notizen aus dem Speicher des Browsers.
+const de = (navigator.language || 'de').startsWith('de');
+const t = (a, b) => de ? a : b;
+const text = document.querySelector('#text'), balken = document.querySelector('#balken'), laden = document.querySelector('#laden');
+const HEIM = '/home/web_user';
+
+function ende(nachricht) {
+  document.querySelector('#flaeche').style.visibility = 'hidden';
+  laden.style.display = 'flex';
+  balken.remove();
+  text.textContent = nachricht;
+}
+
+// Ein Programmteil in Stücken laden, damit der Balken sich bewegt
+async function holen(adresse, groesse, weiter) {
+  const r = await fetch(adresse);
+  if (!r.ok) throw new Error(adresse + ': ' + r.status);
+  const teile = [];
+  let n = 0;
+  for (const leser = r.body.getReader(); ;) {
+    const { done, value } = await leser.read();
+    if (done) break;
+    teile.push(value);
+    n += value.length;
+    weiter(Math.min(n / groesse, 1));
+  }
+  return new Blob(teile, { type: r.headers.get('Content-Type') });
+}
+
+// Ein Stift liefert mehr Punkte, als der Bildschirm Bilder zeigt. Der Browser bündelt sie, und Qt nähme nur den
+// letzten: Schnelle Schrift würde eckig. Deshalb jeden Punkt einzeln weitergeben.
+addEventListener('pointermove', e => {
+  if (!e.isTrusted || e.pointerType !== 'pen' || !e.buttons) return;
+  const punkte = e.getCoalescedEvents?.() ?? [];
+  if (punkte.length < 2) return;
+  const ziel = e.composedPath()[0];
+  e.stopImmediatePropagation();
+  for (const p of punkte)
+    ziel.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, cancelable: true, composed: true, view: window, pointerId: e.pointerId, pointerType: 'pen', isPrimary: e.isPrimary,
+      button: e.button, buttons: e.buttons, clientX: p.clientX, clientY: p.clientY, screenX: p.screenX, screenY: p.screenY,
+      pressure: p.pressure, tangentialPressure: p.tangentialPressure, tiltX: p.tiltX, tiltY: p.tiltY, twist: p.twist, width: p.width, height: p.height,
+      ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey,
+    }));
+}, true);
+
+async function los() {
+  text.textContent = t('Motiz wird geladen …', 'Loading Motiz …');
+  if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
+    return ende(t('Dieser Browser kann Motiz nicht ausführen. Es klappt mit einem aktuellen Chrome, Edge, Firefox oder Safari.',
+                  'This browser can’t run Motiz. It works with a current version of Chrome, Edge, Firefox or Safari.'));
+  const teile = window.motizTeile, summe = Object.values(teile).reduce((a, b) => a + b, 0), stand = {};
+  const blobs = Object.fromEntries(await Promise.all(Object.entries(teile).map(async ([name, groesse]) =>
+    [name, await holen(name + '?' + window.motizFassung, groesse, x => {
+      stand[name] = x * groesse;
+      balken.value = Object.values(stand).reduce((a, b) => a + b, 0) / summe;
+    })])));
+  const module = await WebAssembly.compile(await blobs['motiz.wasm'].arrayBuffer());
+  const daten = URL.createObjectURL(blobs['motiz.data']);
+  const instanz = await qtLoad({
+    locateFile: name => name === 'motiz.data' ? daten : name,
+    preRun: [m => {
+      // Alles im persönlichen Ordner bleibt im Browser liegen, geschrieben wird von selbst
+      m.FS.mkdirTree(HEIM);
+      m.FS.mount(m.IDBFS, { autoPersist: true }, HEIM);
+      m.addRunDependency('notizen');
+      m.FS.syncfs(true, e => {
+        if (e) console.error(e);
+        m.removeRunDependency('notizen');
+      });
+    }],
+    qt: {
+      entryFunction: motizLaden,
+      module: Promise.resolve(module),
+      containerElements: [document.querySelector('#flaeche')],
+      onLoaded: () => {
+        laden.style.display = 'none';
+        document.querySelector('#flaeche').style.visibility = 'visible';
+      },
+      onExit: e => {
+        console.error(e);
+        ende(t('Motiz ist leider abgestürzt. Bitte lade die Seite neu, deine Notizen sind noch da.',
+               'Sorry, Motiz has crashed. Please reload the page, your notes are still there.'));
+      },
+    },
+  });
+  window.motiz = instanz;
+}
+los().catch(e => {
+  console.error(e);
+  ende(t('Motiz konnte nicht geladen werden. Bitte lade die Seite neu.', 'Motiz couldn’t be loaded. Please reload the page.'));
+});

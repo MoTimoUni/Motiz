@@ -1,4 +1,7 @@
 #include "Sheets.h"
+#ifdef Q_OS_WASM
+#include "web/Web.h"
+#endif
 
 #include "Canvas.h"
 #include "Keyboard.h"
@@ -622,6 +625,11 @@ Sheet *Sheet::choose(QWidget *w, const QString &title, const QString &text, cons
 
 bool Sheet::confirm(QWidget *w, const QString &title, const QString &text, const QString &ok, bool danger)
 {
+#ifdef Q_OS_WASM
+    // Im Browser kann das Programm nicht mitten in einer Funktion auf eine Antwort warten, nur der Browser selbst
+    Q_UNUSED(w) Q_UNUSED(danger)
+    return web::confirm(title + "\n\n" + text + "\n\n" + ok + "?");
+#else
     auto *s = new Sheet(w, title, 480);
     auto *l = new QLabel(text);
     l->setWordWrap(true);
@@ -642,6 +650,7 @@ bool Sheet::confirm(QWidget *w, const QString &title, const QString &text, const
     s->open();
     loop.exec();
     return yes;
+#endif
 }
 
 // ================================================================ Eigene Farbe

@@ -259,6 +259,9 @@ void shadow(QPainter &p, const QRectF &box, double radius, int level)
                 line[x] = g_dark ? qRgba(0, 0, 0, v) : qPremultiply(qRgba(24, 28, 52, v));
             }
         }
+#ifdef Q_OS_WASM
+        img.convertTo(QImage::Format_RGBA8888_Premultiplied); // wie die Zeichenfläche: spart das Umrechnen bei jedem Bild
+#endif
     }
     p.save();
     p.scale(1 / k, 1 / k);

@@ -3,6 +3,9 @@
 #include "Keyboard.h"
 #include "Theme.h"
 #include "Updater.h"
+#ifdef Q_OS_WASM
+#include "web/Web.h"
+#endif
 #include "core/Platform.h"
 #include "pdf/Handout.h"
 #include "pdf/PdfWriter.h"
@@ -231,6 +234,28 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
             });
     }
     m_updater->start();
+#ifdef Q_OS_WASM
+    web::Page page;
+    page.hidden = [this] { // auf Tablets beendet der Browser den Tab später ohne weiteres Wort
+        m_canvas->storeEditing();
+        QStringList open;
+        for (Tab &t : m_docs) {
+            t.doc->flush();
+            if (QFileInfo::exists(t.doc->path()))
+                open << t.doc->path();
+        }
+        QSettings().setValue("session", open);
+    };
+    page.unsaved = [this] { return std::any_of(m_docs.begin(), m_docs.end(), [](const Tab &t) { return t.doc->hasUnsavedChanges(); }); };
+    page.fullscreenChanged = [this] {
+        if (m_focus && !web::isFullscreen())
+            setFocusMode(false);
+    };
+    page.writeFailed = [this](const QString &name) {
+        toast(tr("„%1“ auf deinem Gerät lässt sich nicht mehr ändern. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name), 9000);
+    };
+    web::watch(page);
+#endif
     qApp->installEventFilter(this); // nach dem Wischfilter, damit der Handballenschutz zuerst drankommt
     buildShortcuts();
     refreshTools();
@@ -502,9 +527,9 @@ void MainWindow::setFocusMode(bool on)
     PopupPanel::closeCurrent();
     m_focus = on;
     if (on) {
-        m_wasFull = isFullScreen();
-        showFullScreen();
-    } else if (!m_wasFull && isFullScreen()) {
+        m_wasFull = fullNow();
+        goFull(true);
+    } else if (!m_wasFull && fullNow()) {
         toggleFullscreen();
     }
     m_header->setVisible(!on);
@@ -520,6 +545,13 @@ void MainWindow::setFocusMode(bool on)
 
 void MainWindow::applyFrame()
 {
+#ifdef Q_OS_WASM
+    // Das Fenster gehört dem Browser
+    for (IconButton *b : {m_winMin, m_winMax, m_winClose})
+        b->hide();
+    setWindowFlag(Qt::FramelessWindowHint);
+    return;
+#endif
     const bool own = frame::own();
     for (IconButton *b : {m_winMin, m_winMax, m_winClose})
         b->setVisible(own);
@@ -553,9 +585,24 @@ void MainWindow::refreshWindowButtons()
     m_edges->refresh();
 }
 
-void MainWindow::toggleFullscreen()
+bool MainWindow::fullNow() const
 {
-    if (!isFullScreen())
+#ifdef Q_OS_WASM
+    return web::isFullscreen();
+#else
+    return isFullScreen();
+#endif
+}
+
+void MainWindow::toggleFullscreen() { goFull(!fullNow()); }
+
+void MainWindow::goFull(bool on)
+{
+#ifdef Q_OS_WASM
+    web::setFullscreen(on);
+    return;
+#endif
+    if (on)
         showFullScreen();
     else if (QSettings().value("window/max", true).toBool())
         showMaximized();
@@ -694,6 +741,9 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
     connect(d, &Document::notice, this, [this](const QString &t) { toast(t, 7000); });
     connect(d, &Document::saved, this, [this](const QString &p) {
         StartPage::addRecent(p);
+#ifdef Q_OS_WASM
+        web::stored(p);
+#endif
         if (sys::under(p, paths::library()))
             m_sync->syncSoon();
     });
@@ -807,7 +857,11 @@ void MainWindow::openPath(const QString &pathIn)
 {
     if (pathIn.isEmpty())
         return;
+#ifdef Q_OS_WASM
+    const QString path = web::adopt(QFileInfo(pathIn).absoluteFilePath());
+#else
     const QString path = QFileInfo(pathIn).absoluteFilePath();
+#endif
     for (int i = 0; i < int(m_docs.size()); ++i)
         if (m_docs[i].doc->path() == path) {
             switchTo(i);
@@ -1285,6 +1339,22 @@ void MainWindow::exportPdf(bool flat)
     m_canvas->finishEditing();
     const QString start = QFileInfo(d->path()).path() + "/" + d->title() + (flat ? tr(" (flach)") : tr(" (Kopie)")) + ".pdf", own = d->path();
     const DocState st = d->state();
+#ifdef Q_OS_WASM
+    toast(tr("Exportiere …"), 60000);
+    QThreadPool::globalInstance()->start([=, self = QPointer<MainWindow>(this), name = QFileInfo(start).fileName()] {
+        WriteOptions o;
+        o.flattenAll = flat;
+        QString err;
+        const QByteArray b = writePdf(st, o, &err);
+        QMetaObject::invokeMethod(qApp, [=] {
+            if (!b.isEmpty())
+                web::download(name, b, "application/pdf");
+            if (self)
+                self->toast(b.isEmpty() ? tr("Export fehlgeschlagen: %1").arg(err) : tr("Heruntergeladen: %1").arg(name), 5000);
+        });
+    });
+    return;
+#endif
     FilePicker::choose(this, FilePicker::Save, flat ? tr("Geflattete PDF speichern") : tr("Kopie speichern"), start, [=, this](const QString &f) {
         if (f == own)
             return toast(tr("Bitte einen anderen Namen wählen, damit deine bearbeitbare Fassung erhalten bleibt."), 6000);
@@ -1313,6 +1383,16 @@ void MainWindow::exportImages()
     for (int i : targetPages())
         pages << qMakePair(i, d->state().pages[i]);
     const QString title = d->title();
+#ifdef Q_OS_WASM
+    for (const auto &p : pages) {
+        QByteArray png;
+        QBuffer b(&png);
+        b.open(QIODevice::WriteOnly);
+        TileRenderer::renderPage(*p.second, 200 / 72.0).save(&b, "PNG");
+        web::download(tr("%1 Seite %2").arg(title).arg(p.first + 1) + ".png", png, "image/png");
+    }
+    return toast(pages.size() == 1 ? tr("Bild gespeichert") : tr("%1 Bilder gespeichert").arg(pages.size()));
+#endif
     FilePicker::choose(this, FilePicker::Folder, tr("Als Bild speichern in"), QFileInfo(d->path()).path(), [=, this](const QString &dir) {
         int n = 0;
         for (const auto &p : pages)
@@ -1326,6 +1406,20 @@ void MainWindow::printDocument()
     Document *d = current();
     if (!d)
         return;
+#ifdef Q_OS_WASM
+    // Die flache Fassung in einem neuen Tab, drucken kann der Browser
+    m_canvas->finishEditing();
+    QThreadPool::globalInstance()->start([st = d->state()] {
+        WriteOptions o;
+        o.flattenAll = true;
+        const QByteArray b = writePdf(st, o, nullptr);
+        QMetaObject::invokeMethod(qApp, [b] {
+            if (!b.isEmpty())
+                web::show(b);
+        });
+    });
+    return;
+#endif
     QPrinter pr(QPrinter::HighResolution);
     pr.setDocName(d->title());
     pr.setFullPage(true);
@@ -1364,6 +1458,9 @@ void MainWindow::renameDialog()
             toast(err);
         else
             StartPage::replaceRecent(old, d->path());
+#ifdef Q_OS_WASM
+        web::moved(old, d->path());
+#endif
     });
 }
 
@@ -1426,10 +1523,19 @@ void MainWindow::statusMenu()
                    }};
         m.danger = failed;
         m.sub = failed ? d->saveError() : shortPath(d->path());
+#ifdef Q_OS_WASM
+        const QString file = web::linkedName(d->path());
+        if (!failed)
+            m.sub = file.isEmpty() ? tr("In diesem Browser, auf diesem Gerät") : tr("In „%1“ auf deinem Gerät").arg(file);
+#endif
         if (m.sub.size() > 52)
             m.sub = "…" + m.sub.right(51);
         l << m;
     }
+#ifdef Q_OS_WASM
+    l << MenuItem{"download", tr("Herunterladen"), [this] { exportPdf(false); }, true, false, false, {}, tr("Notizen bleiben bearbeitbar")};
+    return Menu::open(m_status, l), void();
+#endif
     const SyncService::State st = m_sync->state();
     if (st == SyncService::Error) {
         const SyncResult::Problem p = m_sync->last().problem;
@@ -1544,10 +1650,12 @@ void MainWindow::mainMenu()
              refreshTools();
              refreshSaveState();
          }}
-      << MenuItem{isFullScreen() ? "fullexit" : "fullscreen", isFullScreen() ? tr("Vollbild beenden") : tr("Vollbild"), [this] { inDocument() && !isFullScreen() ? setFocusMode(true) : toggleFullscreen(); }}
+      << MenuItem{fullNow() ? "fullexit" : "fullscreen", fullNow() ? tr("Vollbild beenden") : tr("Vollbild"), [this] { inDocument() && !fullNow() ? setFocusMode(true) : toggleFullscreen(); }}
       << MenuItem{"settings", tr("Einstellungen"), [this] { openSettings(); }}
-      << MenuItem{"help", tr("Hilfe zur Bedienung"), [this] { openSettings(Settings::Help); }}
-      << MenuItem{} << MenuItem{"close", tr("Beenden"), [this] { close(); }};
+      << MenuItem{"help", tr("Hilfe zur Bedienung"), [this] { openSettings(Settings::Help); }};
+#ifndef Q_OS_WASM
+    l << MenuItem{} << MenuItem{"close", tr("Beenden"), [this] { close(); }};
+#endif
     Menu::open(m_menuBtn, l);
 }
 

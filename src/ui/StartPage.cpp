@@ -1,4 +1,7 @@
 #include "StartPage.h"
+#ifdef Q_OS_WASM
+#include "web/Web.h"
+#endif
 
 #include "FileSearch.h"
 #include "Keyboard.h"
@@ -43,6 +46,9 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
         m_railBox->addWidget(b);
         m_nav << b;
     }
+#ifdef Q_OS_WASM
+    m_nav[2]->hide(); // pCloud gibt es im Browser noch nicht
+#endif
     m_railBox->addStretch(1);
     m_coffee = coffeeButton();
     m_coffee->setLeft(true);
@@ -399,6 +405,10 @@ void StartPage::menu(const QString &path, const QRect &part)
                 emit message(tr("Umbenennen nicht möglich. Gibt es den Namen schon?"));
             else
                 replaceRecent(path, to);
+#ifdef Q_OS_WASM
+            if (!dir)
+                web::moved(path, to);
+#endif
             changed();
         });
     }};

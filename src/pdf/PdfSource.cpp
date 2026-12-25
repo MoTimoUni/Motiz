@@ -234,7 +234,7 @@ fz_display_list *PdfSource::displayList(int page)
 
 QImage PdfSource::render(int page, double scale, const QRect &dev, int rot, const std::atomic_bool *cancel)
 {
-    QImage img(dev.size(), QImage::Format_RGB32);
+    QImage img(dev.size(), kPaperFormat);
     img.fill(Qt::white);
     if (page < 0 || page >= m_pages.size() || m_pages[page].blank || dev.isEmpty())
         return img;
@@ -253,7 +253,7 @@ QImage PdfSource::render(int page, double scale, const QRect &dev, int rot, cons
     fz_var(d);
     fz_try(c)
     {
-        pix = fz_new_pixmap_with_data(c, fz_device_bgr(c), img.width(), img.height(), nullptr, 1, int(img.bytesPerLine()), img.bits());
+        pix = fz_new_pixmap_with_data(c, kPaperFormat == QImage::Format_RGB32 ? fz_device_bgr(c) : fz_device_rgb(c), img.width(), img.height(), nullptr, 1, int(img.bytesPerLine()), img.bits());
         const fz_irect clip = fz_round_rect(toFz(pageDev));
         d = fz_new_draw_device_with_bbox(c, fz_identity, pix, &clip);
         fz_run_display_list(c, list, d, toFz(t), fz_make_rect(0, 0, float(img.width()), float(img.height())), nullptr);

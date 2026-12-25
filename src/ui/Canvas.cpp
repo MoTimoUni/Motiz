@@ -601,7 +601,13 @@ void Canvas::paintEvent(QPaintEvent *e)
     const QRect b = e->rect();
     const QRect clip(qFloor(b.x() * k), qFloor(b.y() * k), qCeil(b.width() * k) + 1, qCeil(b.height() * k) + 1);
     const theme::Colors &col = theme::colors();
-    p.fillRect(clip, col.canvas);
+    // Nur was neben den Seiten liegt: Die decken ihre Fläche selbst, und beim Rollen zählt jeder Bildpunkt
+    QRegion around(clip);
+    if (m_doc)
+        for (int i = 0; i < m_rects.size(); ++i)
+            around -= pageDev(i);
+    for (const QRect &r : around)
+        p.fillRect(r, col.canvas);
     if (!m_doc)
         return;
     for (int i = 0; i < m_rects.size(); ++i) {

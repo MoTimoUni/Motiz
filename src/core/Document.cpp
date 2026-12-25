@@ -33,7 +33,14 @@ void setLibrary(const QString &dir)
     QSettings().setValue("libraryChosen", true);
 }
 
-bool libraryChosen() { return QSettings().value("libraryChosen", false).toBool(); }
+bool libraryChosen()
+{
+#ifdef Q_OS_WASM
+    return true; // im Browser gibt es nur einen Ort
+#else
+    return QSettings().value("libraryChosen", false).toBool();
+#endif
+}
 
 QString recovery()
 {

@@ -77,6 +77,8 @@ private:
     void refreshSaveState();
     void refreshTabs();
     bool inDocument() const;
+    bool fullNow() const;                   // Vollbild, im Browser dessen Vollbild
+    void goFull(bool on);
     void addTab(std::unique_ptr<Document> doc);
     void switchTo(int i);
     void closeTab(int i);

@@ -12,7 +12,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#if QT_CONFIG(process) // nicht im Browser
 #include <QProcess>
+#endif
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -155,6 +157,7 @@ private:
 static QString noLogin() { return lang::t("Noch nicht bei pCloud angemeldet"); }
 static QString oldLogin() { return lang::t("Die Anmeldung bei pCloud ist abgelaufen"); }
 
+#if QT_CONFIG(process)
 class RcloneBackend : public SyncBackend {
 public:
     RcloneBackend(QString r, QString prog) : remote(std::move(r)), program(std::move(prog)) {}
@@ -258,6 +261,7 @@ private:
     }
     QString remote, program;
 };
+#endif
 } // namespace
 
 QString loginProblem(const QString &e)
@@ -274,7 +278,12 @@ QString loginProblem(const QString &e)
 std::unique_ptr<SyncBackend> folderBackend(const QString &root) { return std::make_unique<FolderBackend>(root); }
 std::unique_ptr<SyncBackend> rcloneBackend(const QString &remote, const QString &program)
 {
+#if QT_CONFIG(process)
     return std::make_unique<RcloneBackend>(remote, program);
+#else
+    Q_UNUSED(remote) Q_UNUSED(program)
+    return nullptr;
+#endif
 }
 
 // ---------------------------------------------------------------- Abgleich
@@ -599,11 +608,13 @@ SyncService::SyncService(QObject *parent) : QObject(parent)
 
 SyncService::~SyncService()
 {
+#if QT_CONFIG(process)
     if (m_login) {
         m_login->disconnect(this);
         m_login->kill();
         m_login->waitForFinished(1000);
     }
+#endif
     if (m_thread) {
         *m_cancel = true;
         m_thread->wait(8000);
@@ -634,6 +645,7 @@ void SyncService::reload()
 
 void SyncService::login()
 {
+#if QT_CONFIG(process)
     if (m_login)
         return;
     m_login = new QProcess(this);
@@ -657,12 +669,15 @@ void SyncService::login()
     m_login->start(program, {"config", "create", "notizblatt-pcloud", "pcloud"});
     if (m_login)
         emit loginChanged(tr("Warte auf die Anmeldung im Browser. Du kannst die Einstellungen solange schließen."));
+#endif
 }
 
 void SyncService::cancelLogin()
 {
+#if QT_CONFIG(process)
     if (m_login)
         m_login->kill();
+#endif
 }
 
 void SyncService::answer(const SyncAnswer &a)

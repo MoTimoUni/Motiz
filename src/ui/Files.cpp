@@ -1,4 +1,7 @@
 #include "Files.h"
+#ifdef Q_OS_WASM
+#include "web/Web.h"
+#endif
 
 #include "Theme.h"
 #include "Tiles.h"
@@ -407,6 +410,13 @@ QStringList recentFiles()
 
 FilePicker *FilePicker::choose(QWidget *w, Mode m, const QString &title, const QString &start, const std::function<void(const QString &)> &done)
 {
+#ifdef Q_OS_WASM
+    // An die Dateien des Geräts kommt nur die Auswahl des Browsers. Ordner gibt es dort nicht zu wählen
+    if (m == Pdf || m == Image) {
+        web::pick(m == Pdf ? web::Pdf : web::Image, done);
+        return nullptr;
+    }
+#endif
     auto *p = new FilePicker(w, m, title, start, done);
     p->open();
     return p;
