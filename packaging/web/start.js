@@ -77,11 +77,13 @@ async function los() {
       m.IDBFS.syncfs = (mount, holen, fertig) => sichern(mount, holen, e => {
         fertig(e);
         if (holen) return;
-        // Wurde eine Datei während des Sicherns umbenannt, klappt es beim nächsten Mal. Alles andere bekommt der Nutzer gesagt.
-        fehler = e ? fehler + 1 : 0;
+        // Wurde eine Datei während des Sicherns umbenannt (44: gibt es nicht), klappt es beim nächsten Mal.
+        // Alles andere bekommt der Nutzer gesagt.
+        const vorher = fehler;
+        fehler = e ? fehler + (e.errno === 44 ? .2 : 1) : 0;
         if (!e) return;
-        console.warn(e);
-        if (fehler === 3) m._motiz_store_failed();
+        if (e.errno !== 44) console.warn(e);
+        if (vorher < 3 && fehler >= 3) m._motiz_store_failed();
         setTimeout(() => m.IDBFS.queuePersist(mount), fehler < 3 ? 300 : 10000);
       });
       m.motizUngesichert = () => fehler > 0 || !!platz.idbPersistState;
