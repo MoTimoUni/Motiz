@@ -30,9 +30,12 @@ public:
     void prepare();
 signals:
     void overview();
+    void marks();                         // Liste der Lesezeichen
 private:
+    void refreshMarks();
     Canvas *m_c;
     ValueSlider *m_s;
+    TextButton *m_mark, *m_marks;
 };
 
 class ZoomPanel : public PopupPanel {

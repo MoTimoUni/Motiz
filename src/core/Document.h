@@ -53,6 +53,7 @@ public:
     void rotatePages(const QVector<int> &idx, int degrees);
     void setExtension(const QVector<int> &idx, const Extension &e);
     void setTemplate(const QVector<int> &idx, const Template &t);
+    void setMark(int page, bool on, const QString &name = {}); // Lesezeichen
     // Objekte fest in die Seite übernehmen; false bei Fehler
     bool flatten(const QVector<int> &idx, QString *error);
 
@@ -72,6 +73,7 @@ public:
 signals:
     void itemsChanged(quint64 pageId, const QRectF &dirty);
     void structureChanged();
+    void marksChanged();                       // Lesezeichen; bei structureChanged kommt es nicht extra
     void undoChanged();
     void saveStateChanged();
     void pathChanged();

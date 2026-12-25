@@ -6,6 +6,7 @@
 #include "core/Language.h"
 #include "core/Platform.h"
 #include "core/Sync.h"
+#include "core/TextIndex.h"
 
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
@@ -53,7 +54,7 @@ QPixmap Thumbs::of(const QFileInfo &f)
     if (const auto it = m_map.constFind(key); it != m_map.cend())
         return *it;
     // pCloud lädt Dateien erst beim Lesen; große Dateien dort nicht nur für ein Bildchen holen
-    if (m_asked.contains(key) || (path.contains("pcloud", Qt::CaseInsensitive) && f.size() > 8 << 20))
+    if (m_asked.contains(key) || (inCloud(path) && f.size() > 8 << 20))
         return {};
     m_asked << key;
     const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/seiten2/" +
@@ -97,7 +98,6 @@ QPixmap Thumbs::of(const QFileInfo &f)
 
 // ================================================================ Karten
 
-namespace {
 QString friendlyTime(const QDateTime &t)
 {
     const qint64 d = t.date().daysTo(QDate::currentDate());
@@ -110,6 +110,7 @@ QString friendlyTime(const QDateTime &t)
     return QLocale().toString(t.date(), FileGrid::tr("dd.MM.yyyy"));
 }
 
+namespace {
 QRect moreRect(const QRect &cell) { return QRect(cell.right() - 53, cell.bottom() - 57, 48, 48); }
 
 class CardDelegate : public QStyledItemDelegate {

@@ -1,5 +1,5 @@
 #pragma once
-// Seitenleiste mit Seiten, Inhaltsverzeichnis und Suche, dazu die große Seitenübersicht.
+// Seitenleiste mit Seiten, Lesezeichen und Inhaltsverzeichnis, Suche, dazu die große Seitenübersicht.
 
 #include "Canvas.h"
 #include "Widgets.h"
@@ -10,7 +10,7 @@ class QLineEdit;
 class QListWidget;
 class QLabel;
 class QStackedWidget;
-class QTreeWidget;
+class Contents;
 
 // Seitenbilder zum Wischen, Antippen, Auswählen und Umsortieren mit dem Finger.
 // Halten hebt eine Seite an: ziehen verschiebt sie, loslassen ohne Ziehen wählt sie aus.
@@ -31,6 +31,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
+    void showEvent(QShowEvent *) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
@@ -64,6 +65,10 @@ public:
     explicit Sidebar(Canvas *canvas, QWidget *parent = nullptr);
     void setDocument(Document *doc);
     void showSearch();
+    // Sucht im Dokument und springt zum nth-ten Treffer auf dieser Seite
+    void find(const QString &needle, int page, int nth);
+    void showContents();
+    void openTab(int tab);              // 0 Seiten, 1 Inhalt, 2 Suche
     QVector<int> selectedPages() const;  // leer, wenn nichts markiert
     PageGrid *grid() const { return m_pages; }
 
@@ -77,14 +82,14 @@ protected:
     void paintEvent(QPaintEvent *) override;
 
 private:
-    void startSearch(const QString &s);
+    void startSearch(const QString &s, int page = -1, int nth = 0);
     void goToHit(int i);
     void refreshTools();
     Canvas *m_c;
     Segments *m_tabs;
     QStackedWidget *m_stack;
     PageGrid *m_pages;
-    QTreeWidget *m_outline;
+    Contents *m_contents;
     QLineEdit *m_edit;
     QListWidget *m_results;
     QLabel *m_info, *m_count;

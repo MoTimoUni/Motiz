@@ -16,6 +16,7 @@
 #include <QTouchEvent>
 #include <QUrl>
 #include <QtMath>
+#include <utility>
 
 constexpr double kMargin = 14, kGap = 12, kAddArea = 64; // Punkte
 constexpr double kMinScale = 0.08, kMaxScale = 16;       // Pixel pro Punkt bei dpr 1
@@ -105,6 +106,7 @@ void Canvas::setDocument(Document *doc)
             m_tiles.updateItems(shownPage(i), dirty, m_tileScale);
             updateDev(toDev(i, dirty).adjusted(-3, -3, 3, 3));
         });
+        connect(doc, &Document::marksChanged, this, &Canvas::marksChanged);
         connect(doc, &Document::structureChanged, this, [this] {
             finishEditing();
             validateSelection();
@@ -369,8 +371,10 @@ void Canvas::goToPage(int i, double y)
     const QRectF f = freeDev();
     m_off = QPointF(m_docSize.width() * m_scale <= f.width() ? m_off.x() : m_rects[i].center().x() * m_scale - f.center().x(), top * m_scale - f.top());
     clampOffset();
-    m_curPage = i;
+    const int before = std::exchange(m_curPage, i);
     updateCurrentPage();
+    if (m_curPage == i && before != i) // sonst hat updateCurrentPage() es gemeldet
+        emit currentPageChanged(i);
     requestTiles();
     placeEditor();
     update();

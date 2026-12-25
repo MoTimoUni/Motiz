@@ -87,10 +87,43 @@ JumpPanel::JumpPanel(Canvas *c, QWidget *window) : PopupPanel(window), m_c(c)
     row->addWidget(o, 1);
     row->addWidget(e, 1);
     m_box->addLayout(row);
+    auto *marks = new QHBoxLayout;
+    marks->setSpacing(8);
+    m_mark = new TextButton(QString(), TextButton::Tonal, "bookmark");
+    m_mark->setObjectName("jump-mark");
+    connect(m_mark, &QAbstractButton::clicked, this, [this] {
+        if (Document *d = m_c->document())
+            d->setMark(m_c->currentPage(), !d->page(m_c->currentPage()).marked);
+    });
+    marks->addWidget(m_mark, 1);
+    m_marks = new TextButton(tr("Lesezeichen"), TextButton::Tonal, "toc");
+    m_marks->setObjectName("jump-marks");
+    connect(m_marks, &QAbstractButton::clicked, this, [this] {
+        hide();
+        emit this->marks();
+    });
+    marks->addWidget(m_marks, 1);
+    m_box->addLayout(marks);
+    connect(m_c, &Canvas::marksChanged, this, &JumpPanel::refreshMarks);
+    connect(m_c, &Canvas::currentPageChanged, this, &JumpPanel::refreshMarks);
+}
+
+void JumpPanel::refreshMarks()
+{
+    Document *d = m_c->document();
+    const int i = m_c->currentPage();
+    if (!d || i >= d->pageCount())
+        return;
+    const bool on = d->page(i).marked;
+    m_mark->setText(on ? tr("Gemerkt") : tr("Seite merken"));
+    m_mark->setIconName(on ? "bookmarked" : "bookmark");
+    const auto &l = d->state().pages;
+    m_marks->setEnabled(std::any_of(l.begin(), l.end(), [](const PagePtr &p) { return p->marked; }));
 }
 
 void JumpPanel::prepare()
 {
+    refreshMarks();
     const int n = m_c->document() ? m_c->document()->pageCount() : 1;
     m_s->setRange(1, std::max(2, n));
     m_s->setEnabled(n > 1);

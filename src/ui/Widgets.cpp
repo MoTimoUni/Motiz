@@ -630,7 +630,7 @@ void TileGroup::select(int id)
 
 // ================================================================ Segmente
 
-Segments::Segments(const QStringList &names, int value, QWidget *parent) : QWidget(parent), m_names(names), m_off(names.size(), false), m_v(value), m_pos(value)
+Segments::Segments(const QStringList &names, int value, QWidget *parent) : QWidget(parent), m_names(names), m_v(value), m_pos(value)
 {
     setProperty("noflick", true);
     setFixedHeight(46);
@@ -672,12 +672,6 @@ void Segments::setValue(int i)
     a->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
-void Segments::setSegmentEnabled(int i, bool on)
-{
-    m_off[i] = !on;
-    update();
-}
-
 void Segments::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -696,7 +690,6 @@ void Segments::paintEvent(QPaintEvent *)
     for (int i = 0; i < m_names.size(); ++i) {
         const QRectF r(4 + i * w, 4, w, height() - 8);
         const QColor col = i == m_v ? c.accent : c.text;
-        p.setOpacity(m_off[i] ? 0.35 : 1);
         p.setFont(theme::font(14, i == m_v ? 650 : 550));
         const int tw = p.fontMetrics().horizontalAdvance(m_names[i]);
         const bool ic = i < m_icons.size(), both = tw + (ic ? 26 : 0) + 8 <= w;
@@ -712,7 +705,7 @@ void Segments::paintEvent(QPaintEvent *)
 void Segments::mousePressEvent(QMouseEvent *e)
 {
     const int i = std::clamp<int>(int((e->position().x() - 4) / ((width() - 8) / double(m_names.size()))), 0, m_names.size() - 1);
-    if (m_off[i] || i == m_v)
+    if (i == m_v)
         return;
     setValue(i);
     emit changed(i);

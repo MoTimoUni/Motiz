@@ -1,5 +1,7 @@
 #include "StartPage.h"
 
+#include "FileSearch.h"
+#include "Keyboard.h"
 #include "Panels.h"
 #include "Theme.h"
 #include "core/Document.h"
@@ -52,12 +54,17 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     m_main->addWidget(m_rail);
 
     auto *content = new QWidget;
-    auto *v = new QVBoxLayout(content);
-    v->setContentsMargins(20, 18, 14, 0);
-    v->setSpacing(10);
+    m_content = new QVBoxLayout(content);
+    m_content->setContentsMargins(20, 18, 14, 0);
+    m_content->setSpacing(10);
     m_main->addWidget(content, 1);
 
-    // Neue Notiz: Papier antippen genügt
+    // Neue Notiz: Papier antippen genügt. Beim Suchen macht das Platz für die Ergebnisse
+    m_new = new QWidget;
+    auto *v = new QVBoxLayout(m_new);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(10);
+    m_content->addWidget(m_new);
     auto *head = new QHBoxLayout;
     head->setContentsMargins(8, 0, 8, 0);
     auto *nl = new QLabel(tr("Neue Notiz"));
@@ -109,6 +116,7 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     area->setFixedHeight(156);
     Flick::on(area);
     v->addWidget(area);
+    v = m_content;
 
     auto *bar = new QHBoxLayout;
     bar->setContentsMargins(8, 6, 8, 0);
@@ -133,10 +141,17 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     });
     bar->addWidget(m_newFolder);
     m_filter = new QLineEdit;
-    m_filter->setPlaceholderText(tr("Suchen"));
-    m_filter->setFixedWidth(210);
+    m_filter->setObjectName("search-files");
     connect(m_filter, &QLineEdit::textChanged, this, &StartPage::fill);
+    connect(m_filter, &QLineEdit::returnPressed, this, &StartPage::startSearch);
     bar->addWidget(m_filter);
+    m_clear = new IconButton("close", tr("Suche beenden"));
+    m_clear->setObjectName("search-end");
+    connect(m_clear, &QAbstractButton::clicked, this, &StartPage::endSearch);
+    bar->addWidget(m_clear);
+    m_delay.setSingleShot(true);
+    m_delay.setInterval(250);
+    connect(&m_delay, &QTimer::timeout, this, &StartPage::startSearch);
     v->addLayout(bar);
 
     m_grid = new FileGrid(true);
@@ -144,6 +159,13 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     m_empty = dimLabel({});
     m_empty->setAlignment(Qt::AlignCenter);
     v->addWidget(m_empty, 1);
+    m_find = new FileSearch;
+    m_find->hide();
+    v->addWidget(m_find, 1);
+    connect(m_find, &FileSearch::openFile, this, &StartPage::openFile);
+    connect(m_find, &FileSearch::openHit, this, &StartPage::openHit);
+    connect(m_find, &FileSearch::openFolder, this, &StartPage::showFolder);
+    connect(m_find, &FileSearch::menuRequested, this, &StartPage::menu);
     connect(m_grid, &FileGrid::picked, this, [this](const QString &p, bool dir) {
         if (!dir)
             return emit openFile(p);
@@ -169,7 +191,8 @@ void StartPage::arrange()
     m_brand->setContentsMargins(10, 0, 0, 14);
     m_settings->setText(m_narrow ? QString() : tr("Einstellungen"));
     m_coffee->setText(m_narrow ? QString() : "Gift me a coffee");
-    m_filter->setFixedWidth(m_narrow ? 150 : 210);
+    m_filter->setFixedWidth(m_narrow ? 190 : 270);
+    m_filter->setPlaceholderText(m_narrow ? tr("Suchen") : tr("In allen Dateien suchen"));
 }
 
 void StartPage::resizeEvent(QResizeEvent *)
@@ -202,8 +225,50 @@ QString StartPage::targetFolder() const
     return dir.isDir() && dir.isWritable() ? m_dir[m_tab] : paths::library();
 }
 
+void StartPage::setKeyboard(int h)
+{
+    m_content->setContentsMargins(20, 18, 14, m_filter->text().trimmed().isEmpty() ? 0 : h);
+}
+
+void StartPage::endSearch()
+{
+    m_filter->clear();
+}
+
+void StartPage::startSearch()
+{
+    m_delay.stop();
+    const QString needle = m_filter->text().simplified();
+    if (needle.isEmpty() || needle == m_searched)
+        return;
+    m_searched = needle;
+    // Der eigene Ordner immer, von pCloud der gerade geöffnete. Ganz pCloud zu lesen hieße, alles herunterzuladen.
+    QVector<TextIndex::Place> l{{paths::library()}};
+    QString hint;
+    if (m_tab == 2 && !m_dir[2].isEmpty()) {
+        const bool all = QDir::cleanPath(m_dir[2]) == QDir::cleanPath(findPCloudDrive());
+        l << TextIndex::Place{m_dir[2], all};
+        if (all)
+            hint = tr("In pCloud nur nach Namen. Öffne dort einen Ordner, um auch im Text zu suchen.");
+    }
+    m_find->search(needle, l, recentFiles(), hint);
+}
+
+void StartPage::showFolder(const QString &path)
+{
+    const QString lib = paths::library();
+    m_tab = path == lib || sys::under(path, lib) ? 1 : 2;
+    m_dir[m_tab] = path;
+    endSearch();
+    fill();
+}
+
 void StartPage::setTab(int t)
 {
+    if (!m_filter->text().isEmpty()) {
+        const QSignalBlocker b(m_filter);
+        m_filter->clear();
+    }
     if (t == m_tab) // erneut antippen führt zurück an den Anfang
         m_dir[t].clear();
     m_tab = t;
@@ -218,9 +283,7 @@ void StartPage::reveal(const QString &path)
     const QString dir = QFileInfo(path).path(), lib = paths::library();
     if (dir != lib && !sys::under(dir, lib) && !(!m_dir[2].isEmpty() && dir.startsWith(m_dir[2])))
         return FilePicker::choose(this, FilePicker::Pdf, tr("PDF öffnen"), dir, [this](const QString &f) { emit openFile(f); }), void();
-    m_tab = dir.startsWith(lib) ? 1 : 2;
-    m_dir[m_tab] = dir;
-    fill();
+    showFolder(dir);
 }
 
 void StartPage::refresh()
@@ -256,7 +319,24 @@ void StartPage::fill()
 {
     for (int i = 0; i < 3; ++i)
         m_nav[i]->setOn(i == m_tab);
-    const QString filter = m_filter->text().trimmed(), dir = m_dir[m_tab];
+    const QString dir = m_dir[m_tab];
+    const bool find = !m_filter->text().trimmed().isEmpty();
+    m_new->setVisible(!find);
+    m_find->setVisible(find);
+    m_clear->setVisible(find);
+    if (find) {
+        for (QWidget *w : std::initializer_list<QWidget *>{m_up, m_newFolder, m_grid, m_empty})
+            w->hide();
+        m_title->setText(tr("Suche"));
+        setKeyboard(Keyboard::height()); // sie war schon vor dem ersten Buchstaben da
+        if (m_filter->text().simplified() != m_searched)
+            m_delay.start();
+        return;
+    }
+    m_delay.stop();
+    m_searched.clear();
+    m_find->stop();
+    setKeyboard(0);
     QVector<QFileInfo> files;
     if (m_tab == 0) {
         for (const QString &p : recentFiles())
@@ -264,8 +344,6 @@ void StartPage::fill()
     } else if (!dir.isEmpty()) {
         files = listFolder(dir, {"*.pdf"});
     }
-    if (!filter.isEmpty())
-        files.removeIf([&](const QFileInfo &f) { return !f.fileName().contains(filter, Qt::CaseInsensitive); });
     const SyncConfig s = SyncConfig::load();
     const bool root = m_tab == 0 || dir.isEmpty() || dir == paths::library() || dir == findPCloudDrive() || (m_tab == 2 && dir == s.folder);
     m_up->setVisible(!root);
@@ -277,15 +355,18 @@ void StartPage::fill()
     m_empty->setText(m_tab == 2 && dir.isEmpty() && s.mode == SyncConfig::Rclone
                          ? tr("Deine Notizen werden direkt mit pCloud abgeglichen und stehen unter „Meine Notizen“.")
                      : m_tab == 2 && dir.isEmpty() ? tr("pCloud Drive ist hier nicht eingehängt.\nIn den Einstellungen kannst du pCloud verbinden.")
-                     : !filter.isEmpty()         ? tr("Nichts gefunden.")
                                                  : tr("Noch nichts hier. Tippe oben ein Papier an oder öffne eine PDF."));
 }
 
 void StartPage::menu(const QString &path, const QRect &part)
 {
     const QFileInfo f(path);
-    const bool dir = f.isDir();
+    const bool dir = f.isDir(), find = m_find->isVisible();
     QVector<MenuItem> l;
+    const auto changed = [this] {
+        m_searched.clear(); // auch das Ergebnis der Suche ist überholt
+        fill();
+    };
     if (!dir)
         l << MenuItem{"pen", tr("Öffnen"), [=, this] { emit openFile(path); }};
     l << MenuItem{"rename", tr("Umbenennen"), [=, this] {
@@ -297,17 +378,18 @@ void StartPage::menu(const QString &path, const QRect &part)
                 emit message(tr("Umbenennen nicht möglich. Gibt es den Namen schon?"));
             else
                 replaceRecent(path, to);
-            fill();
+            changed();
         });
     }};
     if (!dir)
         l << MenuItem{"duplicate", tr("Kopie anlegen"), [=, this] {
             if (!QFile::copy(path, paths::freeName(f.path() + "/" + f.completeBaseName() + tr(" (Kopie)") + ".pdf")))
                 emit message(tr("Die Kopie konnte nicht angelegt werden."));
-            fill();
+            changed();
         }};
-    if (m_tab == 0) {
+    if (m_tab == 0 || find)
         l << MenuItem{"folder", tr("Im Ordner zeigen"), [=, this] { reveal(path); }};
+    if (m_tab == 0 && !find) {
         l << MenuItem{"close", tr("Aus der Liste nehmen"), [=, this] {
             QSettings s;
             QStringList r = s.value("recent").toStringList();
@@ -319,9 +401,9 @@ void StartPage::menu(const QString &path, const QRect &part)
     MenuItem del{"trash", tr("In den Papierkorb"), [=, this] {
         if (!QFile::moveToTrash(path))
             emit message(tr("Konnte nicht in den Papierkorb verschoben werden."));
-        fill();
+        changed();
     }};
     del.danger = true;
     l << MenuItem{} << del;
-    Menu::open(m_grid, l, dir ? f.fileName() : f.completeBaseName(), 1, part);
+    Menu::open(find ? static_cast<QWidget *>(m_find->list()) : m_grid, l, dir ? f.fileName() : f.completeBaseName(), 1, part);
 }

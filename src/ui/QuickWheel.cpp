@@ -29,6 +29,7 @@ const QVector<QuickWheel::ActionInfo> &QuickWheel::available()
         {"snip", "snip", "Ausschnitt"},      {"paste", "paste", "Einfügen"},        {"fit", "fitwidth", "Seitenbreite"},
         {"search", "search", "Suchen"},      {"fullscreen", "fullscreen", "Vollbild"},
         {"focus", "fullscreen", "Vollbild"}, {"overview", "grid", "Seitenübersicht"},
+        {"bookmark", "bookmark", "Lesezeichen"},
     };
     return a;
 }

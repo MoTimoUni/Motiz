@@ -1,6 +1,8 @@
 #include "Sidebar.h"
 
+#include "Contents.h"
 #include "Theme.h"
+#include "core/TextIndex.h"
 #include "pdf/PdfSource.h"
 
 #include <QApplication>
@@ -13,7 +15,6 @@
 #include <QPointer>
 #include <QStackedWidget>
 #include <QThreadPool>
-#include <QTreeWidget>
 #include <QVBoxLayout>
 
 using theme::colors;
@@ -53,6 +54,7 @@ PageGrid::PageGrid(Canvas *c, bool wide, QWidget *parent) : QWidget(parent), m_c
     connect(&c->tiles(), &TileRenderer::previewReady, this, qOverload<>(&QWidget::update));
     // Seitenleiste und Übersicht hören beide selbst zu, sonst zeigt eine von beiden Seiten, die es nicht mehr gibt
     connect(c, &Canvas::pagesChanged, this, &PageGrid::reset);
+    connect(c, &Canvas::marksChanged, this, qOverload<>(&QWidget::update));
     connect(c, &Canvas::currentPageChanged, this, [this](int p) {
         update();
         if (isVisible() && m_press < 0)
@@ -124,6 +126,9 @@ void PageGrid::showPage(int i)
     else if (r.bottom() > m_off + height())
         scrollTo(r.bottom() - height() + 10);
 }
+
+// Im anderen Reiter weitergeblättert: gleich dort zeigen, wo man jetzt ist
+void PageGrid::showEvent(QShowEvent *) { showPage(m_c->currentPage()); }
 
 QRect PageGrid::pageRect(int i) const { return m_cells.value(i).translated(0, -m_off).toRect(); }
 
@@ -206,6 +211,8 @@ void PageGrid::paintThumb(QPainter &p, int i, const QRectF &r, bool lifted)
         p.drawPixmap(r, s.second, QRectF(s.second.rect()));
     }
     p.restore();
+    if (page->marked)
+        theme::icon(p, "bookmarked", QPointF(r.left() + 16, r.top() + 11), 24, c.accent);
     if (cur || sel) {
         p.setPen(QPen(c.accent, 3));
         p.setBrush(Qt::NoBrush);
@@ -448,23 +455,8 @@ Sidebar::Sidebar(Canvas *canvas, QWidget *parent) : QWidget(parent), m_c(canvas)
     pl->addLayout(row);
     m_stack->addWidget(pw);
 
-    // Inhaltsverzeichnis
-    m_outline = new QTreeWidget;
-    m_outline->setHeaderHidden(true);
-    m_outline->setIndentation(14);
-    m_outline->setRootIsDecorated(false);
-    m_outline->setWordWrap(true);
-    m_outline->setExpandsOnDoubleClick(false);
-    m_outline->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    Flick::on(m_outline);
-    m_stack->addWidget(m_outline);
-    connect(m_outline, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it) {
-        it->setExpanded(true);
-        Document *d = m_c->document();
-        for (int i = 0; d && i < d->pageCount(); ++i)
-            if (d->page(i).src == d->state().primary && d->page(i).srcPage == it->data(0, Qt::UserRole).toInt())
-                return m_c->goToPage(i, it->data(0, Qt::UserRole + 1).toDouble());
-    });
+    m_contents = new Contents(canvas);
+    m_stack->addWidget(m_contents);
 
     // Suche
     auto *sw = new QWidget;
@@ -532,47 +524,43 @@ void Sidebar::setDocument(Document *doc)
     m_info->clear();
     m_pages->setSelecting(false);
     m_pages->reset();
-    m_outline->clear();
     if (!doc)
         return;
-    if (doc->state().primary) {
-        QVector<QTreeWidgetItem *> stack;
-        int n = 0;
-        for (const OutlineEntry &e : doc->state().primary->outline()) {
-            stack.resize(std::min<int>(e.level, stack.size()));
-            auto *it = stack.isEmpty() ? new QTreeWidgetItem(m_outline) : new QTreeWidgetItem(stack.last());
-            it->setText(0, e.title);
-            it->setData(0, Qt::UserRole, e.page);
-            it->setData(0, Qt::UserRole + 1, e.y);
-            stack << it;
-            ++n;
-        }
-        // Kurze Verzeichnisse ganz zeigen, lange klappen beim Antippen auf
-        n <= 150 ? m_outline->expandAll() : m_outline->collapseAll();
-    }
-    const bool toc = m_outline->topLevelItemCount() > 0;
-    m_tabs->setSegmentEnabled(1, toc);
-    if (m_tabs->value() == 1 && !toc) {
-        m_tabs->setValue(0);
-        m_stack->setCurrentIndex(0);
-    }
     if (!m_edit->text().isEmpty())
         m_delay.start();
 }
 
 QVector<int> Sidebar::selectedPages() const { return m_pages->selecting() ? m_pages->selected() : QVector<int>{}; }
 
+void Sidebar::openTab(int tab)
+{
+    m_tabs->setValue(tab);
+    m_stack->setCurrentIndex(tab);
+}
+
+void Sidebar::showContents() { openTab(1); }
+
+void Sidebar::find(const QString &needle, int page, int nth)
+{
+    openTab(2);
+    {
+        const QSignalBlocker b(m_edit);
+        m_edit->setText(needle);
+    }
+    m_delay.stop();
+    startSearch(needle, page, nth);
+}
+
 void Sidebar::showSearch()
 {
-    m_tabs->setValue(2);
-    m_stack->setCurrentIndex(2);
+    openTab(2);
     m_edit->setFocus();
     m_edit->selectAll();
 }
 
 // ================================================================ Suche
 
-void Sidebar::startSearch(const QString &needle)
+void Sidebar::startSearch(const QString &needle, int page, int nth)
 {
     const int gen = ++*m_gen;
     m_hits.clear();
@@ -605,8 +593,8 @@ void Sidebar::startSearch(const QString &needle)
                 }
             }
             for (const ItemPtr &it : p.items) {
-                const QString s = it->type == ItemType::Text ? it->text : it->type == ItemType::Table ? it->cells.join(' ') : QString();
-                const int at = s.indexOf(needle.trimmed(), 0, Qt::CaseInsensitive);
+                const QString s = TextIndex::itemText(*it);
+                const int at = int(s.indexOf(needle.simplified(), 0, Qt::CaseInsensitive));
                 if (at >= 0)
                     all << Found{p.id, i, {it->bounds}, s.mid(std::max(0, at - 28), 80).simplified()};
             }
@@ -622,6 +610,12 @@ void Sidebar::startSearch(const QString &needle)
             }
             self->m_info->setText(all.isEmpty() ? tr("Nichts gefunden") : tr("%n Treffer", nullptr, int(all.size())));
             self->m_c->setSearchHits(marks);
+            // Von der Startseite aus: genau zu der angetippten Stelle
+            for (int i = 0, k = nth; page >= 0 && i < all.size(); ++i)
+                if (all[i].number == page && k-- == 0) {
+                    self->m_results->setCurrentRow(i);
+                    return;
+                }
             // Zum ersten Treffer ab der aktuellen Seite springen
             for (int i = 0; i < all.size(); ++i)
                 if (all[i].number >= self->m_c->currentPage()) {

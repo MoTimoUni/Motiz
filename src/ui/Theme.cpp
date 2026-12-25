@@ -180,7 +180,7 @@ QPixmap pixmap(const QString &name, int size, const QColor &color, double dpr)
     pm = QPixmap(qRound(size * dpr), qRound(size * dpr));
     pm.fill(Qt::transparent);
     const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='" + color.name().toLatin1() +
-                           "' stroke-width='" + (size >= 40 ? "1.5" : "1.9") + "' stroke-linecap='round' stroke-linejoin='round'>" + paths().value(name) + "</svg>";
+                           "' stroke-width='" + (size >= 40 ? "1.5" : "1.9") + "' stroke-linecap='round' stroke-linejoin='round'>" + QByteArray(paths().value(name)).replace("%c", color.name().toLatin1()) + "</svg>";
     QSvgRenderer r(svg);
     QPainter p(&pm);
     p.setOpacity(color.alphaF());

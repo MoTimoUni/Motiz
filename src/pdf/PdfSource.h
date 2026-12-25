@@ -7,8 +7,13 @@
 #include <QHash>
 #include <QMutex>
 #include <atomic>
+#include <functional>
 #include <list>
 #include <memory>
+#include <optional>
+
+// Gedruckter Text zum Suchen: Umbrüche wie Leerzeichen, Trennstriche am Zeilenende weg. index: Stelle im Original
+QString searchable(const QString &text, QVector<int> *index = nullptr);
 
 struct TextPage {
     QString text;              // Zeilen mit '\n' getrennt
@@ -35,12 +40,26 @@ struct PageLink {
     double y = 0;
 };
 
+// Textzeile mit Schriftgröße, daran erkennt Toc die Überschriften
+struct TextLine {
+    QString text;
+    double size = 0;
+    bool bold = false;
+    QRectF rect;
+};
+struct LinePage {
+    QSizeF size;
+    QVector<TextLine> lines;
+};
+
 struct PdfPageInfo {
     QSizeF size;
     bool blank = false;
     Template tpl;
     Extension ext;
     ItemList items;
+    bool marked = false;             // Lesezeichen und sein Name
+    QString mark;
     QHash<int, ItemList> annotItems; // PDF-Objektnummer der Annotation -> daraus gelesene Objekte
     QVector<int> takenAnnots;        // Positionen in /Annots, die als Items übernommen wurden
 };
@@ -73,6 +92,9 @@ public:
     std::shared_ptr<const TextPage> text(int page, int rot = 0);
     QVector<PageLink> links(int page, int rot = 0);
     QVector<OutlineEntry> outline();
+    // Zeilen dieser Seiten. Dauert bei langen Dateien; gerendert werden kann solange, fertige Seiten bleiben gemerkt.
+    // Leere Zeiger, wenn stop dazwischenkam.
+    QVector<std::shared_ptr<const LinePage>> lines(const QVector<int> &pages, const std::function<bool()> &stop = {});
 
     // Transformation kanonisch(rot=0) -> kanonisch(rot)
     static QTransform rotation(const QSizeF &size, int rot);
@@ -100,6 +122,8 @@ private:
     };
     std::list<Cached> m_lists; // zuletzt benutzte vorn
     QHash<int, std::shared_ptr<const TextPage>> m_text;
+    QHash<int, std::shared_ptr<const LinePage>> m_lines;
+    std::optional<QVector<OutlineEntry>> m_outline;
 };
 
 // Vorschaubild für PDF-Ausschnitte erzeugen (rechnet, gehört in einen Hintergrund-Thread)

@@ -50,15 +50,9 @@ QVector<QRectF> TextPage::quads(int from, int to) const
     return out;
 }
 
-QVector<QPair<int, int>> TextPage::find(const QString &needleIn) const
+QString searchable(const QString &text, QVector<int> *index)
 {
-    QVector<QPair<int, int>> out;
-    const QString needle = needleIn.simplified();
-    if (needle.isEmpty())
-        return out;
-    // Zeilenumbrüche wie Leerzeichen behandeln, Trennstriche am Zeilenende überspringen
     QString hay;
-    QVector<int> idx;
     hay.reserve(text.size());
     for (int i = 0; i < text.size(); ++i) {
         const QChar c = text[i];
@@ -70,8 +64,20 @@ QVector<QPair<int, int>> TextPage::find(const QString &needleIn) const
         if (sp && !hay.isEmpty() && hay.back() == u' ')
             continue;
         hay += sp ? QChar(u' ') : c;
-        idx << i;
+        if (index)
+            *index << i;
     }
+    return hay;
+}
+
+QVector<QPair<int, int>> TextPage::find(const QString &needleIn) const
+{
+    QVector<QPair<int, int>> out;
+    const QString needle = needleIn.simplified();
+    if (needle.isEmpty())
+        return out;
+    QVector<int> idx;
+    const QString hay = searchable(text, &idx);
     for (qsizetype p = 0; (p = hay.indexOf(needle, p, Qt::CaseInsensitive)) >= 0; p += needle.size())
         out << qMakePair(idx[p], idx[p + needle.size() - 1]);
     return out;
@@ -153,6 +159,8 @@ DocState PdfSource::stateFor(const std::shared_ptr<PdfSource> &src)
         p.size = in.size;
         p.ext = in.ext;
         p.items = in.items;
+        p.marked = in.marked;
+        p.mark = in.mark;
         st.pages << std::make_shared<const PageState>(std::move(p));
     }
     return st;
@@ -367,9 +375,11 @@ QVector<PageLink> PdfSource::links(int page, int rot)
 
 QVector<OutlineEntry> PdfSource::outline()
 {
+    QMutexLocker lock(&m_mutex);
+    if (m_outline)
+        return *m_outline;
     QVector<OutlineEntry> out;
     fz_context *c = ctx();
-    QMutexLocker lock(&m_mutex);
     fz_outline *o = nullptr;
     fz_var(o);
     fz_try(c)
@@ -390,6 +400,119 @@ QVector<OutlineEntry> PdfSource::outline()
     }
     fz_always(c) { fz_drop_outline(c, o); }
     fz_catch(c) { fz_ignore_error(c); }
+    m_outline = out;
+    return out;
+}
+
+static std::shared_ptr<LinePage> readLines(fz_context *c, pdf_document *doc, int page)
+{
+    auto out = std::make_shared<LinePage>();
+    pdf_page *pg = nullptr;
+    fz_stext_page *tp = nullptr;
+    fz_device *dev = nullptr;
+    fz_var(pg);
+    fz_var(tp);
+    fz_var(dev);
+    fz_try(c)
+    {
+        pg = pdf_load_page(c, doc, page);
+        const fz_rect b = pdf_bound_page(c, pg, FZ_CROP_BOX);
+        out->size = QSizeF(b.x1 - b.x0, b.y1 - b.y0);
+        fz_stext_options opt = {};
+        tp = fz_new_stext_page(c, fz_make_rect(0, 0, b.x1 - b.x0, b.y1 - b.y0));
+        dev = fz_new_stext_device(c, tp, &opt);
+        fz_try(c) { pdf_run_page_contents(c, pg, dev, fz_translate(-b.x0, -b.y0), nullptr); }
+        fz_catch(c) { fz_ignore_error(c); }
+        fz_close_device(c, dev);
+        const QRectF vis(QPointF(0, 0), out->size);
+        for (fz_stext_block *bl = tp->first_block; bl; bl = bl->next) {
+            if (bl->type != FZ_STEXT_BLOCK_TEXT)
+                continue;
+            for (fz_stext_line *l = bl->u.t.first_line; l; l = l->next) {
+                if (l->wmode || std::abs(l->dir.y) > 0.1)
+                    continue;
+                TextLine t;
+                int letters = 0, bold = 0;
+                double size = 0;
+                for (fz_stext_char *ch = l->first_char; ch; ch = ch->next) {
+                    const QRectF r = fromFz(fz_rect_from_quad(ch->quad));
+                    if (!vis.intersects(r))
+                        continue;
+                    const char32_t u = char32_t(ch->c);
+                    t.text += QString::fromUcs4(&u, 1);
+                    if (QChar::isSpace(u))
+                        continue;
+                    t.rect = t.rect.united(r);
+                    ++letters;
+                    size += ch->size;
+                    if ((ch->flags & FZ_STEXT_BOLD) || (ch->font && fz_font_is_bold(c, ch->font)))
+                        ++bold;
+                }
+                t.text = t.text.simplified();
+                if (t.text.isEmpty())
+                    continue;
+                t.size = size / letters;
+                t.bold = bold > letters * 0.7;
+                // „1.2“ und der Titel dahinter kommen oft getrennt: dieselbe Zeile wieder zusammensetzen
+                if (!out->lines.isEmpty()) {
+                    TextLine &p = out->lines.last();
+                    const double gap = t.rect.left() - p.rect.right();
+                    if (std::abs(p.rect.bottom() - t.rect.bottom()) < 0.35 * t.size && gap > -1 && gap < 4 * t.size && std::abs(p.size - t.size) < 0.2 * t.size) {
+                        const double a = p.text.size(), z = t.text.size();
+                        p.size = (p.size * a + t.size * z) / (a + z);
+                        p.bold = p.bold && t.bold;
+                        p.text += u' ' + t.text;
+                        p.rect = p.rect.united(t.rect);
+                        continue;
+                    }
+                }
+                out->lines << t;
+            }
+        }
+    }
+    fz_always(c)
+    {
+        fz_drop_device(c, dev);
+        fz_drop_stext_page(c, tp);
+        pdf_drop_page(c, pg);
+    }
+    fz_catch(c) { fz_ignore_error(c); }
+    return out;
+}
+
+QVector<std::shared_ptr<const LinePage>> PdfSource::lines(const QVector<int> &pages, const std::function<bool()> &stop)
+{
+    QVector<std::shared_ptr<const LinePage>> out(pages.size());
+    bool missing = false;
+    {
+        QMutexLocker lock(&m_mutex);
+        for (int i = 0; i < pages.size(); ++i) {
+            out[i] = m_lines.value(pages[i]);
+            missing |= !out[i];
+        }
+    }
+    if (!missing)
+        return out;
+    // Ein zweites, eigenes Dokument: So bleibt das Papier beim Lesen von hunderten Seiten flüssig
+    fz_context *c = ctx();
+    pdf_document *doc = nullptr;
+    const QByteArray pw = m_password.toUtf8();
+    if (guarded(c, [&] {
+            doc = openMemory(c, m_data);
+            if (pdf_needs_password(c, doc))
+                pdf_authenticate_password(c, doc, pw.constData());
+            preparePdfLike(c, doc, *this);
+        }))
+        for (int i = 0; i < pages.size(); ++i) {
+            if (out[i])
+                continue;
+            if (stop && stop())
+                break;
+            out[i] = readLines(c, doc, pages[i]);
+            QMutexLocker lock(&m_mutex);
+            m_lines.insert(pages[i], out[i]);
+        }
+    pdf_drop_document(c, doc);
     return out;
 }
 

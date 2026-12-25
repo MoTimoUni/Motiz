@@ -87,4 +87,5 @@ Pruefe ($n[0].WaitForExit(10000)) 'schließt wieder'
 $e = Start-Process "$app\Entfernen.exe" -ArgumentList '/S' -PassThru -Wait
 for ($i = 0; $i -lt 20 -and (Test-Path "$app\motiz.exe"); $i++) { Start-Sleep 1 }
 Pruefe (-not (Test-Path "$app\motiz.exe")) 'wieder entfernt'
+Pruefe (-not (Test-Path "$env:LOCALAPPDATA\Motiz\Motiz\cache")) 'gemerkte Texte und Vorschaubilder sind weg'
 Pruefe (Test-Path $pdf) 'die PDF ist noch da'

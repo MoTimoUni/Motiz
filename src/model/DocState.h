@@ -28,6 +28,9 @@ struct PageState {
     Extension ext;
     ItemList items;
 
+    bool marked = false;               // Lesezeichen
+    QString mark;                      // sein Name; leer = „Seite 5“
+
     // Gesamte sichtbare Fläche; (0,0) ist die Ecke der ursprünglichen Seite
     QRectF rect() const { return {-ext.l, -ext.t, size.width() + ext.l + ext.r, size.height() + ext.t + ext.b}; }
     QRectF baseRect() const { return {QPointF(0, 0), size}; }

@@ -211,6 +211,18 @@ private slots:
         explore([=](Ui &u) { u.w->openSettings(Settings::Page(page)); }, {}, QStringLiteral("Einstellungen %1").arg(page), 2);
         QVERIFY(m_taps > 0);
     }
+    void contentsAndSearch()
+    {
+        explore([](Ui &u) {
+            u.open(printedPdf(script()));
+            u.d()->setMark(1, true);
+            u.w->findChild<Sidebar *>()->showContents();
+        }, {}, "Inhalt", 1);
+        explore([](Ui &u) {
+            u.w->findChild<StartPage *>()->searchField()->setText("n");
+        }, {}, "Suche", 1);
+        QVERIFY(m_taps > 30);
+    }
     void overview()
     {
         explore([](Ui &u) {

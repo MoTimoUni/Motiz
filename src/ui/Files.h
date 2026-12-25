@@ -56,6 +56,7 @@ struct Place {
 };
 QVector<Place> places();
 QString shortPath(const QString &path);
+QString friendlyTime(const QDateTime &t); // „Heute, 16:39“
 QVector<QFileInfo> listFolder(const QString &dir, const QStringList &patterns);
 QStringList recentFiles();
 

@@ -122,3 +122,5 @@
 {"winrestore", "<rect width='12' height='12' x='4' y='8' rx='2.5'/><path d='M8.5 4.5H17a2.5 2.5 0 0 1 2.5 2.5v8.5'/>"},
 {"winmin", "<path d='M5 12h14'/>"},
 {"coffee", "<path d='M10 2v2'/><path d='M14 2v2'/><path d='M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1'/><path d='M6 2v2'/>"},
+{"bookmark", "<path d='m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z'/>"},
+{"bookmarked", "<path fill='%c' d='m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z'/>"},

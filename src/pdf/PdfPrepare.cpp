@@ -1,5 +1,7 @@
 #include "PdfPrepare.h"
 
+#include "Outline.h"
+
 #include <QSet>
 
 using namespace fzx;
@@ -379,6 +381,10 @@ void preparePage(fz_context *ctx, pdf_document *doc, pdf_obj *page, PdfPageInfo 
 {
     unextend(ctx, page, info);
     readBlank(ctx, page, info);
+    if (pdf_obj *mark = pdf_dict_gets(ctx, page, "NBMark")) {
+        info.marked = true;
+        info.mark = QString::fromUtf8(pdf_to_text_string(ctx, mark));
+    }
     const QTransform ctm = pageTransform(ctx, page, &info.size);
 
     pdf_obj *annots = pdf_dict_get(ctx, page, PDF_NAME(Annots));
@@ -442,6 +448,7 @@ void preparePdf(fz_context *ctx, pdf_document *doc, QVector<PdfPageInfo> &out)
         if (out[i].size.isEmpty())
             out[i].size = QSizeF(595, 842);
     }
+    guarded(ctx, [&] { dropMarks(ctx, doc); });
 }
 
 void preparePdfLike(fz_context *ctx, pdf_document *doc, const PdfSource &src)
@@ -450,4 +457,5 @@ void preparePdfLike(fz_context *ctx, pdf_document *doc, const PdfSource &src)
         PdfPageInfo tmp;
         guarded(ctx, [&] { preparePage(ctx, doc, pdf_lookup_page_obj(ctx, doc, i), tmp, &src.info(i)); });
     }
+    guarded(ctx, [&] { dropMarks(ctx, doc); });
 }

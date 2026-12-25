@@ -169,7 +169,6 @@ public:
     explicit Segments(const QStringList &names, int value = 0, QWidget *parent = nullptr);
     void setIcons(const QStringList &icons) { m_icons = icons; updateGeometry(); }
     void setValue(int i);
-    void setSegmentEnabled(int i, bool on);
     int value() const { return m_v; }
     const QStringList &names() const { return m_names; }
     QRect segment(int i) const;
@@ -182,7 +181,6 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
 private:
     QStringList m_names, m_icons;
-    QVector<bool> m_off;
     int m_v;
     double m_pos;
 };

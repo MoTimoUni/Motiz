@@ -20,7 +20,7 @@ testen() {
   local code=0
   bash "$SRC/tools/test.sh" || code=1
   echo "== 200 %"
-  NB_RUN=x2 QT_SCALE_FACTOR=2 bash "$SRC/tools/test.sh" "test_ui(_more|_pen|_touch|_text)?:" || code=1
+  NB_RUN=x2 QT_SCALE_FACTOR=2 bash "$SRC/tools/test.sh" "test_ui(_more|_pen|_touch|_text|_find)?:" || code=1
   [ -n "$CI$NB_ECHT" ] || return $code
   # Finger und Stift, die Windows selbst erzeugt, auf dem echten Bildschirm
   echo "== echte Eingaben"

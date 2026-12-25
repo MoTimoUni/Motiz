@@ -6,6 +6,7 @@
 #include "core/Platform.h"
 #include "pdf/Handout.h"
 #include "pdf/PdfWriter.h"
+#include "pdf/Toc.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -130,6 +131,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     connect(m_overview, &Overview::pageMenu, this, &MainWindow::pageMenu);
     connect(m_overview, &Overview::removePages, this, &MainWindow::removePages);
     connect(m_jump, &JumpPanel::overview, this, &MainWindow::showOverview);
+    connect(m_jump, &JumpPanel::marks, this, &MainWindow::marksMenu);
     connect(m_pagePanel, &PagePanel::add, this, [this](const PageState &p, int n, int where) {
         if (inDocument())
             addPages(p, n, where);
@@ -159,6 +161,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     });
     connect(m_start, &StartPage::openPdf, this, &MainWindow::openDialog);
     connect(m_start, &StartPage::openFile, this, &MainWindow::openPath);
+    connect(m_start, &StartPage::openHit, this, [this](const QString &path, int page, int nth, const QString &needle) {
+        m_goal = {path, needle, page, nth};
+        openPath(path);
+    });
     connect(m_start, &StartPage::openSettings, this, [this](bool cloud) { openSettings(cloud ? Settings::Storage : Settings::Writing); });
     connect(m_start, &StartPage::message, this, [this](const QString &t) { toast(t); });
     connect(m_sync, &SyncService::stateChanged, this, &MainWindow::refreshSaveState);
@@ -170,8 +176,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     connect(m_sync, &SyncService::conflicts, this, [this](const QStringList &f) {
         toast(tr("Auf zwei Geräten geändert. Beide Fassungen sind da: %1").arg(f.join(", ")), 9000);
     });
-    connect(m_keys, &Keyboard::heightChanged, this, [this] {
+    connect(m_keys, &Keyboard::heightChanged, this, [this](int h) {
         placeAll();
+        m_start->setKeyboard(h);
         if (Sheet::active())
             Sheet::active()->place();
     });
@@ -725,8 +732,10 @@ void MainWindow::openPath(const QString &pathIn)
         return;
     const QString path = QFileInfo(pathIn).absoluteFilePath();
     for (int i = 0; i < int(m_docs.size()); ++i)
-        if (m_docs[i].doc->path() == path)
-            return switchTo(i);
+        if (m_docs[i].doc->path() == path) {
+            switchTo(i);
+            return showHit();
+        }
     if (QFileInfo(path).size() > 5 << 20)
         toast(tr("Öffne %1 …").arg(QFileInfo(path).fileName()), 20000);
     loadAsync(path, {}, [=, this](std::shared_ptr<PdfSource> s, int st, const QString &e) { openFinished(path, s, st, e); });
@@ -746,10 +755,24 @@ void MainWindow::openFinished(const QString &path, const std::shared_ptr<PdfSour
         return;
     }
     for (int i = 0; i < int(m_docs.size()); ++i) // doppelt angetippt
-        if (m_docs[i].doc->path() == path)
-            return switchTo(i);
+        if (m_docs[i].doc->path() == path) {
+            switchTo(i);
+            return showHit();
+        }
     StartPage::addRecent(path);
     addTab(std::make_unique<Document>(PdfSource::stateFor(src), path));
+    showHit();
+}
+
+void MainWindow::showHit()
+{
+    if (m_goal.needle.isEmpty() || !current() || current()->path() != m_goal.path)
+        return;
+    const auto g = std::exchange(m_goal, {});
+    m_canvas->goToPage(std::min(g.page, current()->pageCount() - 1));
+    m_sideBtn->setOn(true);
+    m_side->show();
+    m_side->find(g.needle, g.page, g.nth);
 }
 
 void MainWindow::closeTab(int i)
@@ -862,6 +885,7 @@ void MainWindow::trigger(const QString &a)
     else if (a == "fit") m_canvas->fitWidth();
     else if (a == "focus") setFocusMode(!m_focus);
     else if (a == "overview") showOverview();
+    else if (a == "bookmark") toggleMark({m_canvas->currentPage()});
     else if (a == "search") {
         setFocusMode(false);
         m_sideBtn->setOn(true);
@@ -1362,6 +1386,42 @@ void MainWindow::tabMenu(int i, const QRect &part)
     Menu::open(m_tabs, l, {}, 1, part);
 }
 
+void MainWindow::toggleMark(const QVector<int> &pages)
+{
+    Document *d = current();
+    if (!d || pages.isEmpty())
+        return;
+    // Sind schon alle gemerkt, ist Entfernen gemeint
+    const bool on = !std::all_of(pages.begin(), pages.end(), [d](int i) { return d->page(i).marked; });
+    d->beginGesture();
+    for (int i : pages)
+        if (d->page(i).marked != on)
+            d->setMark(i, on);
+    d->endGesture();
+    if (pages.size() > 1)
+        toast(on ? tr("%n Seiten gemerkt", nullptr, int(pages.size())) : tr("Lesezeichen entfernt"));
+    else
+        toast(on ? tr("Seite %1 gemerkt. Alle Lesezeichen: Seitenleiste, „Inhalt“").arg(pages.first() + 1) : tr("Lesezeichen entfernt"));
+}
+
+void MainWindow::marksMenu()
+{
+    Document *d = current();
+    QVector<MenuItem> l;
+    for (int i = 0; d && i < d->pageCount(); ++i)
+        if (d->page(i).marked) {
+            MenuItem m{"bookmarked", markName(d->page(i), i), [this, id = d->page(i).id] {
+                if (Document *d = current())
+                    m_canvas->goToPage(d->indexOf(id));
+            }};
+            if (!d->page(i).mark.isEmpty())
+                m.sub = tr("Seite %1").arg(i + 1);
+            l << m;
+        }
+    if (!l.isEmpty())
+        Menu::open(m_pageBtn, l, tr("Lesezeichen"));
+}
+
 void MainWindow::pageMenu(QWidget *anchor)
 {
     Document *d = current();
@@ -1376,7 +1436,9 @@ void MainWindow::pageMenu(QWidget *anchor)
             x.kind = Template::Kind(k);
             d->setTemplate(p, x);
         }};
-    Menu::open(anchor, {paper,
+    const bool marked = std::all_of(p.begin(), p.end(), [d](int i) { return d->page(i).marked; });
+    Menu::open(anchor, {{marked ? "bookmarked" : "bookmark", marked ? tr("Lesezeichen entfernen") : tr("Lesezeichen setzen"), [=, this] { toggleMark(p); }},
+                        paper,
                         {"pages", tr("PDF-Seiten danach einfügen"), [=, this] { choosePdfPages(p.last() + 1); }},
                         {"sidenote", tr("Notizplatz"), [=, this] { m_extendPanel->popup(anchor); }},
                         {"rotateleft", tr("Nach links drehen"), [=] { d->rotatePages(p, 270); }},
@@ -1408,8 +1470,9 @@ void MainWindow::contextMenu(const QPoint &pos)
           << MenuItem{"addpage", tr("Seite danach"), [this] { quickAddPage(false); }}
           << MenuItem{"sidenote", tr("Notizplatz"), [this, at] { m_extendPanel->popupAt(at); }}
           << MenuItem{"image", tr("Bild"), [this] { insertImageDialog(); }}
-          << MenuItem{"fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); }};
-    Menu::openAt(this, at, l, {}, l.size() > 4 ? 3 : 4);
+          << MenuItem{"fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); }}
+          << MenuItem{current()->page(m_canvas->currentPage()).marked ? "bookmarked" : "bookmark", tr("Lesezeichen"), [this] { trigger("bookmark"); }};
+    Menu::openAt(this, at, l, {}, l.size() == 5 || l.size() == 6 ? 3 : 4);
 }
 
 // ================================================================ Ereignisse

@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.0.0_amd64.deb
+sudo apt install ./motiz_1.1.0_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
@@ -79,6 +79,9 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Seiten sortieren:** in der Seitenleiste oder der Übersicht eine Seite halten und an ihren Platz ziehen.
 - **Vollbild:** blendet Kopfzeile und Seitenleiste aus, die Werkzeuge bleiben. Der Knopf in der Ecke holt alles zurück.
 - **Fenster:** Die Knöpfe rechts oben legen es ab, verkleinern oder schließen es. An der Kopfzeile lässt es sich ziehen. Wer lieber den Rahmen von KDE hat: Einstellungen → Aussehen.
+- **Inhalt:** Beginnt eine Datei mit einer gedruckten PDF, zeigt die Seitenleiste unter „Inhalt“ ihr Verzeichnis. Hat die PDF keins, baut Motiz es aus den Überschriften oder Folientiteln. Antippen springt hin, der Pfeil klappt auf und zu. Bei reinen Notizen und eingescannten Seiten gibt es keins.
+- **Lesezeichen:** „Seite merken“ steht in der Seitenleiste unter „Inhalt“ und im Feld hinter der Seitenzahl. Über „⋯“ bekommt ein Lesezeichen einen Namen. Es wandert mit der Seite mit und steht in der PDF, andere Programme zeigen es im Verzeichnis.
+- **Suchen:** `Strg+F` oder die Lupe sucht im Dokument. „In allen Dateien suchen“ auf der Startseite durchsucht Namen, gedruckten Text, getippten Text und Tabellen aller Notizen und der zuletzt geöffneten Dateien, aber keine Handschrift. Antippen öffnet genau diese Stelle. Beim ersten Mal liest Motiz alle PDFs einmal durch, danach geht es sofort. In pCloud durchsucht es den Ordner, der gerade offen ist.
 - **Flatten:** Menü rechts oben. „Geflattete PDF speichern“ lässt deine bearbeitbare Datei unberührt.
 
 **Bildschirmtastatur:** Sie erscheint, sobald du ein Textfeld mit Stift oder Finger antippst, und kann auch griechische Buchstaben und Formelzeichen.

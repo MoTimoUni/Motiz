@@ -116,6 +116,7 @@ public:
 signals:
     void viewChanged();
     void pagesChanged();                  // anderes Dokument oder Seiten dazu, weg, umsortiert
+    void marksChanged();                  // Lesezeichen
     void currentPageChanged(int page);
     void selectionChanged();
     void addPageRequested();

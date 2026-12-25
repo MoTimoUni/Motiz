@@ -174,17 +174,18 @@ void Document::restore(const DocState &to)
 {
     const DocState from = m_state;
     m_state = to;
-    bool same = from.pages.size() == to.pages.size();
+    bool same = from.pages.size() == to.pages.size(), marks = false;
     for (int i = 0; same && i < to.pages.size(); ++i) {
         const PageState &a = *from.pages[i], &b = *to.pages[i];
         same = a.id == b.id && a.size == b.size && a.ext == b.ext && a.src == b.src && a.srcPage == b.srcPage &&
                a.rot == b.rot && a.blank == b.blank && a.tpl == b.tpl;
+        marks |= a.marked != b.marked || a.mark != b.mark;
     }
     if (!same) {
         emit structureChanged();
     } else {
         for (int i = 0; i < to.pages.size(); ++i) {
-            if (from.pages[i] == to.pages[i])
+            if (from.pages[i] == to.pages[i] || from.pages[i]->items == to.pages[i]->items)
                 continue;
             // nur Bereiche neu zeichnen, die sich wirklich unterscheiden
             QSet<const Item *> a, b;
@@ -197,6 +198,8 @@ void Document::restore(const DocState &to)
                 d = to.pages[i]->rect(); // nur die Reihenfolge hat sich geändert
             emit itemsChanged(to.pages[i]->id, d);
         }
+        if (marks)
+            emit marksChanged();
     }
     emit undoChanged();
     touch();
@@ -274,6 +277,8 @@ void Document::duplicatePages(QVector<int> idx)
     for (int i : idx) {
         PageState p = *m_state.pages[i];
         p.id = newPageId();
+        p.marked = false; // das Lesezeichen bleibt beim Original
+        p.mark.clear();
         for (ItemPtr &it : p.items) {
             Item c = *it;
             c.id = newItemId();
@@ -337,6 +342,24 @@ void Document::setTemplate(const QVector<int> &idx, const Template &t)
     }
     if (any)
         apply(std::move(n));
+}
+
+void Document::setMark(int i, bool on, const QString &name)
+{
+    if (i < 0 || i >= m_state.pages.size())
+        return;
+    PageState p = *m_state.pages[i];
+    const QString n = on ? name.simplified() : QString();
+    if (p.marked == on && p.mark == n)
+        return;
+    p.marked = on;
+    p.mark = n;
+    DocState next = m_state;
+    next.pages[i] = std::make_shared<const PageState>(std::move(p));
+    commit(std::move(next));
+    emit marksChanged();
+    emit undoChanged();
+    touch();
 }
 
 bool Document::flatten(const QVector<int> &idx, QString *error)

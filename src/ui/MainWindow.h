@@ -77,6 +77,9 @@ private:
     void addTab(std::unique_ptr<Document> doc);
     void switchTo(int i);
     void closeTab(int i);
+    void showHit();                         // nach dem Öffnen zu der gesuchten Textstelle
+    void toggleMark(const QVector<int> &pages);
+    void marksMenu();
     void openFinished(const QString &path, const std::shared_ptr<PdfSource> &src, int status, const QString &err);
     void loadAsync(const QString &path, const QString &password, const std::function<void(std::shared_ptr<PdfSource>, int, QString)> &done);
 
@@ -127,6 +130,10 @@ private:
     Updater *m_updater;
     bool m_restart = false;
     std::vector<Tab> m_docs;
+    struct {
+        QString path, needle;
+        int page = 0, nth = 0;
+    } m_goal;
     int m_cur = -1;
 
     HeaderBar *m_header;

@@ -1,8 +1,10 @@
 #include "PdfWriter.h"
 
 #include "Fz.h"
+#include "Outline.h"
 #include "PdfPrepare.h"
 #include "PdfSource.h"
+#include "Toc.h"
 #include "core/Language.h"
 
 #include <QCborValue>
@@ -112,6 +114,7 @@ struct Writer {
     QHash<QByteArray, pdf_obj *> imageCache;            // Bildinhalt -> XObject
     std::map<std::pair<PdfSource *, int>, pdf_obj *> clipCache;
     pdf_obj *grain = nullptr;
+    QVector<QTransform> toPdf;                          // je Seite: unsere Koordinaten -> PDF
 
     explicit Writer(fz_context *ctx) : c(ctx) {}
     ~Writer()
@@ -522,6 +525,10 @@ struct Writer {
     void writePage(pdf_obj *page, const PageState &st, bool fromPrimary, bool flatten)
     {
         const PdfPageInfo *in = st.src ? &st.src->info(st.srcPage) : nullptr;
+        if (st.marked)
+            pdf_dict_puts_drop(c, page, "NBMark", pdf_new_text_string(c, st.mark.toUtf8().constData()));
+        else
+            pdf_dict_dels(c, page, "NBMark");
 
         // --- Seiteninhalt
         if (st.blank) {
@@ -551,6 +558,7 @@ struct Writer {
         pdf_page_obj_transform(c, page, &box, &fm);
         const fz_rect vb = fz_transform_rect(box, fm);
         const QTransform inv = (fromFz(fm) * QTransform::fromTranslate(-vb.x0, -vb.y0)).inverted();
+        toPdf << inv;
 
         // --- Verbreiterung
         if (st.ext.any()) {
@@ -690,6 +698,22 @@ struct Writer {
         pdf_dict_put_drop(c, page, PDF_NAME(Annots), dst);
     }
 
+    // Verzeichnis für andere Programme: unsere Lesezeichen und die Einträge eingefügter PDFs
+    void writeOutline(const DocState &st, const QVector<pdf_obj *> &pages)
+    {
+        if (toc::hasOutline(st)) {
+            QVector<OutlineNode> more;
+            for (const TocEntry &e : toc::outline(st, true))
+                more << OutlineNode{e.title, e.level, pages[e.page], toPdf[e.page].map(QPointF(0, e.y)).y(), st.pages[e.page]->rot != 0};
+            appendOutline(c, doc, more);
+        }
+        QVector<OutlineNode> marks;
+        for (int i = 0; i < st.pages.size(); ++i)
+            if (st.pages[i]->marked)
+                marks << OutlineNode{markName(*st.pages[i], i), 0, pages[i]};
+        writeMarks(c, doc, lang::t("Lesezeichen"), marks);
+    }
+
     QByteArray run(const DocState &st, const WriteOptions &opt)
     {
         PdfSource *prim = st.primary.get();
@@ -747,14 +771,15 @@ struct Writer {
             const PageState &p = *st.pages[i];
             writePage(pages[i], p, isPrim[i], opt.flattenAll || opt.flattenPages.contains(p.id));
         }
-        for (pdf_obj *o : std::as_const(pages))
-            pdf_drop_obj(c, o);
 
         bool identity = order.size() == next;
         for (int i = 0; identity && i < order.size(); ++i)
             identity = order[i] == i;
         if (!identity)
             pdf_rearrange_pages(c, doc, int(order.size()), order.constData(), PDF_CLEAN_STRUCTURE_KEEP);
+        writeOutline(st, pages);
+        for (pdf_obj *o : std::as_const(pages))
+            pdf_drop_obj(c, o);
 
         if (opt.flattenAll) {
             pdf_bake_document(c, doc, 1, 1);

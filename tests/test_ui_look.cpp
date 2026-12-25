@@ -2,6 +2,9 @@
 // und Messungen: Verzögerung beim Schreiben, Blättern in großen Dateien.
 #include "uihelpers.h"
 
+#include "core/Language.h"
+#include "ui/Contents.h"
+#include "ui/FileSearch.h"
 #include "ui/Keyboard.h"
 
 #include <QElapsedTimer>
@@ -127,7 +130,56 @@ class TestUiLook : public QObject {
         pickColor(u.w.get(), QColor("#1F6FEB"), [](const QColor &) {});
         u.shot(dark ? "farbe-dunkel" : "farbe");
     }
+    // Inhaltsverzeichnis, Lesezeichen und Suche in allen Dateien
+    void find(bool dark, const QSize &size, const QString &s)
+    {
+        Ui u(size);
+        style(dark);
+        samples(u);
+        QDir().mkpath(paths::library() + "/Biologie");
+        QFile f(paths::library() + "/Biologie/Skript Genetik.pdf");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(printedPdf(script()));
+        f.close();
+        auto *p = u.w->findChild<StartPage *>();
+        u.shot("finden-start" + s);
+        p->searchField()->setText("zell");
+        QTRY_VERIFY(!p->results()->running() && p->results()->rows().size() > 4);
+        u.shot("finden" + s);
+        p->searchField()->setText("Quantenfeldtheorie");
+        QTRY_VERIFY(!p->results()->running());
+        u.shot("finden-nichts" + s);
+        u.w->openPath(f.fileName());
+        QTRY_VERIFY(u.w->documentCount() == 1 && u.d()); // lädt im Hintergrund
+        u.d()->setMark(1, true);
+        u.d()->setMark(3, true, "Für die Klausur");
+        auto *side = u.w->findChild<Sidebar *>();
+        side->show();
+        side->showContents();
+        QTRY_VERIFY(!u.w->findChild<Contents *>()->searching());
+        u.c()->goToPage(3);
+        u.shot("inhalt" + s);
+        side->openTab(0);
+        u.shot("inhalt-seiten" + s);
+        QTest::mouseClick(u.find("pill-page"), Qt::LeftButton);
+        u.shot("inhalt-feld" + s);
+        QTest::mouseClick(u.find("jump-marks"), Qt::LeftButton);
+        u.shot("inhalt-menue" + s);
+        PopupPanel::closeCurrent();
+        u.note();
+        side->showContents();
+        u.shot("inhalt-leer" + s);
+    }
 private slots:
+    void findLight() { find(false, {1440, 960}, ""); }
+    void findDark() { find(true, {1440, 960}, "-dunkel"); }
+    void findNarrow() { find(false, {720, 1080}, "-schmal"); }
+    void findEnglish()
+    {
+        lang::use(true);
+        find(false, {1440, 960}, "-englisch");
+        lang::use(false);
+    }
     void windowLight() { window(false); }
     void windowDark() { window(true); }
     void panelsLight() { panels(false); }

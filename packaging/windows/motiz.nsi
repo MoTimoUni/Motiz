@@ -184,5 +184,9 @@ Section Uninstall
   ; Nur der Programmordner. Der Notizordner bleibt.
   IfFileExists "$INSTDIR\motiz.exe" 0 +2
     RMDir /r "$INSTDIR"
+  ; Vorschaubilder und der Text, den sich die Suche in allen Dateien gemerkt hat. Die Ordner darüber nur, wenn sie leer sind.
+  RMDir /r "$LOCALAPPDATA\Motiz\Motiz\cache"
+  RMDir "$LOCALAPPDATA\Motiz\Motiz"
+  RMDir "$LOCALAPPDATA\Motiz"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
