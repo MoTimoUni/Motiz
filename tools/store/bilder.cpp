@@ -4,6 +4,8 @@
 
 #include "core/Language.h"
 #include "pdf/Handout.h"
+#include "ui/Contents.h"
+#include "ui/FileSearch.h"
 #include "ui/Files.h"
 
 #include <QFontDatabase>
@@ -108,7 +110,7 @@ static std::shared_ptr<PdfSource> pdf(const QString &name)
         qFatal("%s fehlt", qPrintable(name));
     return s;
 }
-static DocState script()
+static DocState biology()
 {
     DocState st = PdfSource::stateFor(pdf("skript.pdf"));
     for (int i = 0; i < 3; ++i)
@@ -194,7 +196,7 @@ int main(int argc, char **argv)
 
     { // PDF mit Notizen am Rand
         Shot s;
-        s.show(L("Zellatmung", "Cell respiration"), script(), 118);
+        s.show(L("Zellatmung", "Cell respiration"), biology(), 118);
         s.save("pdf-beschriften");
     }
     { // Handschrift und Schnellkreis
@@ -238,13 +240,13 @@ int main(int argc, char **argv)
         for (const auto &[n, st] : QVector<QPair<QString, DocState>>{{L("Vorlage Cornell", "Cornell template"), of({blankPage(Template::Cornell)})},
                                                                     {L("Diagramme", "Charts"), of({statistics().pages[1]})},
                                                                     {L("Packliste", "Checklist"), of({sheet(Template::Lined, "liste")})},
-                                                                    {L("Aufgaben", "Exercises"), of({script().pages[2]})},
-                                                                    {L("Atmungskette", "Transport chain"), of({script().pages[1]})},
+                                                                    {L("Aufgaben", "Exercises"), of({biology().pages[2]})},
+                                                                    {L("Atmungskette", "Transport chain"), of({biology().pages[1]})},
                                                                     {L("Gartenplan", "Garden plan"), of({sheet(Template::Blank, "garten")})},
                                                                     {L("Schaubild", "Diagram"), of({sheet(Template::Dots, "schema")})},
                                                                     {L("Statistik", "Statistics"), statistics()},
                                                                     {L("Mathe Mitschrift", "Math notes"), of({sheet(Template::Grid, "mathe")})},
-                                                                    {L("Zellatmung", "Cell respiration"), script()}})
+                                                                    {L("Zellatmung", "Cell respiration"), biology()}})
         {
             // Zuletzt geändert: die vorderen heute, die übrigen an den Tagen davor
             static const int hours[] = {170, 146, 122, 99, 75, 51, 29, 27, 4, 1};
@@ -260,16 +262,44 @@ int main(int argc, char **argv)
     }
     { // Alle Seiten auf einen Blick
         Shot s(false, {1360, 765});
-        DocState st = script();
+        DocState st = biology();
         st.pages << sheet(Template::Dots, "schema") << statistics().pages << sheet(Template::Grid, "mathe") << sheet(Template::Blank, "garten") << sheet(Template::Lined, "liste") << blankPage(Template::Cornell);
         s.show(L("Semesterordner", "Semester binder"), st);
         s.w->trigger("overview");
         s.save("alle-seiten");
     }
-    { // Dunkel
+    { // Dunkel (Nummer 8)
         Shot s(true);
         s.show(L("Gartenplan", "Garden plan"), of({sheet(Template::Blank, "garten"), blankPage(Template::Blank)}), 118);
         s.save("dunkel");
+    }
+    { // Inhaltsverzeichnis und Lesezeichen. Kleines Fenster: die Leiste soll groß zu sehen sein
+        Shot s(false, {1120, 680});
+        s.show(L("Zellatmung", "Cell respiration"), biology(), 100);
+        s.d()->setMark(1, true, L("Für die Klausur", "For the exam"));
+        s.d()->setMark(2, true);
+        auto *side = s.w->findChild<Sidebar *>();
+        side->showContents();
+        if (!QTest::qWaitFor([&] { return !s.w->findChild<Contents *>()->toc().isEmpty(); }, 8000))
+            qFatal("kein Verzeichnis");
+        s.d()->saveNow();
+        s.save("inhalt");
+    }
+    { // Suche in allen Dateien
+        Shot s(false, {1120, 630});
+        paths::setLibrary(home.path() + "/Motiz"); // schöner Pfad im Bild
+        s.put(L("Biologie/Zellatmung", "Biology/Cell respiration"), biology());
+        s.put(L("Biologie/Schaubild", "Biology/Diagram"), of({sheet(Template::Dots, "schema")}));
+        s.put(L("Statistik", "Statistics"), statistics());
+        s.w->showStart();
+        auto *p = s.w->findChild<StartPage *>();
+        QTest::mouseClick(p->searchField(), Qt::LeftButton);
+        QTest::keyClicks(p->searchField(), L("Atmungskette", "transport chain"));
+        if (!QTest::qWaitFor([&] { return !p->results()->running() && p->results()->rows().size() > 3; }, 8000))
+            qFatal("nichts gefunden");
+        for (const QString &r : p->results()->rows())
+            qInfo("%s", qPrintable(r));
+        s.save("suche");
     }
     return 0;
 }
