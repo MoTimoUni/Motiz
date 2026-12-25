@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.1.2_amd64.deb
+sudo apt install ./motiz_1.1.3_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
@@ -32,7 +32,7 @@ dort lässt sich der Bau bei Bedarf auch von Hand auf einem frischen Windows sta
 
 ## Im Browser
 
-Eine Fassung für den Browser ist in Arbeit, siehe [tools/web](tools/web/README.md).
+Motiz läuft auch ohne Installieren im Browser: [motiz.piepwatch.de/webversion](https://motiz.piepwatch.de/webversion). Das ist noch eine Testversion, ohne Abgleich mit pCloud. Selbst bauen: [tools/web](tools/web/README.md).
 
 ## Surface Pro 8 einrichten
 
