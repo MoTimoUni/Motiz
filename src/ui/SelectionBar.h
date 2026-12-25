@@ -21,7 +21,7 @@ private:
     Canvas *m_c;
     PopupPanel *m_style, *m_font;
     ColorGrid *m_color, *m_fill, *m_ink;
-    ValueSlider *m_width, *m_opacity, *m_size;
+    ValueSlider *m_width, *m_opacity, *m_fillOpacity, *m_size;
     Segments *m_family, *m_align, *m_top;
     TextButton *m_boldRow, *m_italicRow;
     QWidget *m_fillBox;

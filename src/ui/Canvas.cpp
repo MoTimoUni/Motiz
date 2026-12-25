@@ -3099,26 +3099,40 @@ void Canvas::tabletEvent(QTabletEvent *e)
     in.mods = e->modifiers();
     in.time = e->timestamp();
     e->accept();
-    const bool eraserEnd = e->pointerType() == QPointingDevice::PointerType::Eraser;
+    // Der Browser meldet das Radiererende als eigene Taste
+    const bool eraserEnd = e->pointerType() == QPointingDevice::PointerType::Eraser || (e->buttons() & Qt::TaskButton);
     const bool barrel = e->buttons() & (Qt::RightButton | Qt::MiddleButton);
+    // Links ist die Spitze. Unter Linux kommt die Stifttaste dazu, Windows und Browser melden dann nur noch die Taste:
+    // Ob der Stift aufsitzt, sagt dort der Druck.
+    static const bool tipAlways = QGuiApplication::platformName() == "xcb" || QGuiApplication::platformName().startsWith("wayland");
+    const bool tip = e->buttons() & Qt::LeftButton;
+    const bool down = tip || (!tipAlways && e->buttons() && e->pressure() > 0);
     hover(in.pos, true);
     switch (e->type()) {
     case QEvent::TabletPress:
-        // Stifttaste in der Luft oder zweite Taste während des Strichs: noch kein Aufsetzen
-        if (m_action != Action::None || !(e->buttons() & Qt::LeftButton))
+    case QEvent::TabletMove:
+        if (m_action != Action::None) {
+            if (!down && e->buttons() && m_actionSrc == Src::Pen)
+                release(in); // schon abgehoben, nur die Taste ist noch gedrückt
+            else if (e->type() == QEvent::TabletMove)
+                move(in);
             return;
+        }
+        // Taste in der Luft gedrückt: Das Aufsetzen kommt danach vielleicht nur noch als Bewegung
+        if (e->type() == QEvent::TabletPress)
+            m_penButton = true;
+        if (!m_penButton || !down)
+            return;
+        m_penButton = false;
         setFocus();
         {
             const Tool t = eraserEnd ? Tool::Eraser : barrel ? m_tools->barrelTool : m_tools->tool();
             press(in, t, t == Tool::Select || (grabs(t) && !barrel));
         }
         break;
-    case QEvent::TabletMove:
-        if (m_action != Action::None)
-            move(in);
-        break;
     case QEvent::TabletRelease:
-        if (m_action != Action::None && !(e->buttons() & Qt::LeftButton))
+        m_penButton = false;
+        if (m_action != Action::None && !tip)
             release(in);
         break;
     default: break;

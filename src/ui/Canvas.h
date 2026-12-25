@@ -359,6 +359,7 @@ private:
     int m_maxFingers = 0;
     double m_touchTravel = 0;
     bool m_touchBlocked = false;
+    bool m_penButton = false; // Stifttaste gedrückt, Spitze noch nicht auf dem Papier
     bool m_touchTap = false;        // kann noch ein Antippen werden
     bool m_panning = false, m_resumed = false; // rollt schon; setzt ein gerade abgerissenes Wischen fort
     View m_viewBefore;              // vor der Berührung, falls es doch der Handballen war

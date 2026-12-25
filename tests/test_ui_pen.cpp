@@ -79,6 +79,64 @@ private slots:
         QCOMPARE(u.t()->tool(), Tool::Select);
         prox(u, false);
     }
+    // Windows und Browser melden bei gedrückter Taste nur sie, nicht auch die Spitze. Dass der Stift aufsitzt, sagt der Druck.
+    void buttonInsteadOfTip_data()
+    {
+        QTest::addColumn<int>("button");
+        QTest::newRow("Stifttaste") << int(Qt::RightButton);
+        QTest::newRow("Radiererende im Browser") << int(Qt::TaskButton);
+    }
+    void buttonInsteadOfTip()
+    {
+        QFETCH(int, button);
+        const Qt::MouseButtons b = Qt::MouseButton(button);
+        Ui u;
+        u.note();
+        prox(u, true);
+        const auto at = [&](QPointF p) { return u.c()->mapTo(u.w.get(), u.at(p)); };
+        line(u, {100, 100}, {300, 100});
+        QCOMPARE(u.items(), 1);
+        // In der Luft: nichts
+        for (int y = 80; y <= 120; y += 4)
+            sys(u, at({140, double(y)}), b, 0);
+        QVERIFY(!u.c()->isDrawing());
+        sys(u, at({140, 120}), Qt::NoButton, 0);
+        QCOMPARE(u.items(), 1);
+        // Aufgesetzt radiert sie, auch wenn der erste Punkt noch keinen Druck hat
+        for (const double x : {170.0, 230.0}) {
+            sys(u, at({x, 80}), Qt::NoButton, 0);
+            if (x > 200)
+                sys(u, at({x, 80}), b, 0);
+            for (int y = 80; y <= 120; y += 2)
+                sys(u, at({x, double(y)}), b, 0.4);
+            QVERIFY(u.c()->isDrawing());
+            // Windows meldet die Taste beim Abheben manchmal noch einen Moment
+            sys(u, at({x, 120}), b, 0);
+            QVERIFY(!u.c()->isDrawing());
+            sys(u, at({x, 120}), Qt::NoButton, 0);
+            QCOMPARE(u.items(), x > 200 ? 3 : 2);
+        }
+        // Danach schreibt die Spitze wieder. Kommt die Taste mitten im Strich dazu, bleibt es ein Strich
+        sys(u, at({100, 200}), Qt::NoButton, 0);
+        for (int x = 100; x <= 200; x += 4)
+            sys(u, at({double(x), 200}), x < 140 || x > 170 ? Qt::MouseButtons(Qt::LeftButton) : b, 0.5);
+        sys(u, at({200, 200}), Qt::NoButton, 0);
+        QCOMPARE(u.items(), 4);
+        QVERIFY(QLineF(u.last()->pts.first().pos(), {100, 200}).length() < 1 && QLineF(u.last()->pts.last().pos(), {200, 200}).length() < 1);
+        QCOMPARE(u.t()->tool(), Tool::Pen);
+        // Andere Belegung der Taste
+        if (button == Qt::RightButton) {
+            u.t()->barrelTool = Tool::Select;
+            const QVector<QPointF> box{{90, 190}, {210, 190}, {210, 210}, {90, 210}, {90, 190}};
+            for (int i = 0; i + 1 < box.size(); ++i)
+                for (int k = 0; k <= 10; ++k)
+                    sys(u, at(box[i] + (box[i + 1] - box[i]) * k / 10), b, 0.4);
+            sys(u, at({90, 190}), Qt::NoButton, 0);
+            QVERIFY(u.c()->hasSelection());
+            QCOMPARE(u.items(), 4);
+        }
+        prox(u, false);
+    }
     void penOnWheel()
     {
         Ui u;

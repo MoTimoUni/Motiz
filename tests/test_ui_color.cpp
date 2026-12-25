@@ -198,6 +198,75 @@ private slots:
         QCOMPARE(spy.size(), 1); // genau eine Antwort
         QCOMPARE(spy[0][0].value<QColor>(), QColor(Qt::white));
     }
+    // Eine blass gefüllte Form lässt sich nachträglich kräftiger machen, nicht nur blasser
+    void fillGetsStronger()
+    {
+        Ui u;
+        u.note();
+        u.t()->shape = ShapeKind::Rect;
+        u.t()->shapeFill = QColor(60, 140, 250, 89);
+        u.t()->setTool(Tool::Shape);
+        u.draw({{100, 100}, {260, 220}});
+        QCOMPARE(u.items(), 1);
+        const auto item = [&] { return u.d()->page(0).items.last(); };
+        QCOMPARE(item()->fill.alpha(), 89);
+        u.c()->select(0, {item()});
+        QTest::qWait(1100); // gleich nach dem Stift wäre der Finger der Handballen
+        auto *strong = u.find<ValueSlider>("sel-fill-opacity"), *all = u.find<ValueSlider>("sel-opacity");
+        const auto open = [&] { u.touchTap(u.mid(u.find("sel-palette"))); QTest::qWait(300); };
+        open();
+        QVERIFY(strong->isVisible() && all->isVisible());
+        QCOMPARE(qRound(strong->value()), 35);
+        QCOMPARE(all->value(), 100.0);
+        const auto pull = [&](ValueSlider *s, int percent) {
+            const QPoint k = s->knob().toPoint(), to(14 + (s->width() - 28) * (percent - 5) / 95, k.y());
+            u.touchDrag(s->mapTo(u.w.get(), k), s->mapTo(u.w.get(), to));
+        };
+        u.shot("fuellung", nullptr);
+        pull(strong, 100);
+        QCOMPARE(item()->fill.alpha(), 255);
+        QCOMPARE(item()->opacity, 1.0);
+        QCOMPARE(QColor(item()->fill.rgb()), QColor(60, 140, 250));
+        u.shot("fuellung-voll", nullptr);
+        pull(strong, 50);
+        QVERIFY(std::abs(item()->fill.alphaF() - 0.5) < 0.02);
+        // Die ganze Form: runter und wieder rauf
+        pull(all, 40);
+        QVERIFY(std::abs(item()->opacity - 0.4) < 0.02);
+        pull(all, 100);
+        QCOMPARE(item()->opacity, 1.0);
+        QVERIFY(std::abs(item()->fill.alphaF() - 0.5) < 0.02);
+        // Einmal ziehen ist ein Schritt zurück
+        for (int i = 0; i < 4; ++i)
+            u.w->trigger("undo");
+        QCOMPARE(item()->fill.alpha(), 89);
+        // Ohne Füllung gibt es nichts zu decken
+        if (PopupPanel::current())
+            PopupPanel::current()->hide();
+        u.c()->select(0, {item()});
+        u.c()->modifySelection([](Item &i) { i.fill = QColor(0, 0, 0, 0); });
+        open();
+        QVERIFY(!strong->isVisible() && all->isVisible());
+        // Neue Farbe dazu: Der Regler erscheint, und das Feld wächst mit
+        auto *fill = strong->parentWidget()->findChild<ColorGrid *>();
+        u.touchTap(fill->mapTo(u.w.get(), QPoint(60, 20)));
+        QTest::qWait(50);
+        QVERIFY(strong->isVisible());
+        QCOMPARE(qRound(item()->fill.alphaF() * 100), 35);
+        QWidget *panel = PopupPanel::current();
+        QVERIFY(panel);
+        QVERIFY2(panel->height() >= panel->sizeHint().height() && panel->geometry().bottom() <= u.w->height(), qPrintable(QString("%1 %2 %3").arg(panel->height()).arg(panel->sizeHint().height()).arg(panel->geometry().bottom())));
+        // Niedriges Fenster: Auch der unterste Regler bleibt erreichbar
+        panel->hide();
+        u.w->resize(1000, 560);
+        QTest::qWait(300);
+        u.c()->select(0, {item()});
+        open();
+        u.shot("fuellung-niedrig", nullptr);
+        const QRect r = PopupPanel::current()->geometry(), low(all->mapTo(u.w.get(), QPoint()), all->size());
+        QVERIFY2(r.top() >= 0 && r.bottom() <= u.w->height(), qPrintable(QString("%1 bis %2 von %3").arg(r.top()).arg(r.bottom()).arg(u.w->height())));
+        QVERIFY2(low.bottom() <= u.w->height() && low.top() >= 0, qPrintable(QString("Regler %1 bis %2").arg(low.top()).arg(low.bottom())));
+    }
     void linesShowOnEveryPaper()
     {
         for (int r = 0; r <= 255; r += 51)

@@ -26,12 +26,17 @@ SelectionBar::SelectionBar(Canvas *canvas, QWidget *stage, QWidget *window) : Su
     m_width = new ValueSlider(tr("Stärke"), 0.3, 40, " pt", 1, true);
     m_width->setTrack(ValueSlider::Wedge);
     m_opacity = new ValueSlider(tr("Deckkraft"), 5, 100, tr(" %"), 0, false);
+    m_opacity->setObjectName("sel-opacity");
+    // Eigener Regler: Eine zu 35 % gedeckte Füllung bekäme man mit dem für die ganze Form nur noch blasser
+    m_fillOpacity = new ValueSlider(tr("Deckkraft der Füllung"), 5, 100, tr(" %"), 0, false);
+    m_fillOpacity->setObjectName("sel-fill-opacity");
     sp->box()->addWidget(m_color);
     m_fillBox = new QWidget;
     auto *fl = new QVBoxLayout(m_fillBox);
     fl->setContentsMargins(0, 0, 0, 0);
     fl->addWidget(heading(tr("Füllung")));
     fl->addWidget(m_fill);
+    fl->addWidget(m_fillOpacity);
     sp->box()->addWidget(m_fillBox);
     sp->box()->addWidget(m_width);
     sp->box()->addWidget(m_opacity);
@@ -41,7 +46,7 @@ SelectionBar::SelectionBar(Canvas *canvas, QWidget *stage, QWidget *window) : Su
             if (i.type != ItemType::Shape && i.type != ItemType::Text && i.type != ItemType::Table)
                 return;
             QColor f = c;
-            if (f.alpha() && i.type == ItemType::Shape)
+            if (f.alpha() && (i.fill.alpha() || i.type == ItemType::Shape))
                 f.setAlphaF(i.fill.alpha() ? i.fill.alphaF() : 0.35f);
             i.fill = f;
         });
@@ -53,9 +58,15 @@ SelectionBar::SelectionBar(Canvas *canvas, QWidget *stage, QWidget *window) : Su
         });
     });
     connect(m_opacity, &ValueSlider::changed, this, [this](double v) { m_c->modifySelection([v](Item &i) { i.opacity = v / 100; }); });
+    connect(m_fillOpacity, &ValueSlider::changed, this, [this](double v) {
+        m_c->modifySelection([v](Item &i) {
+            if (i.fill.alpha())
+                i.fill.setAlphaF(float(v / 100));
+        });
+    });
 
     buildFont(window);
-    for (ValueSlider *s : {m_width, m_size, m_opacity}) {
+    for (ValueSlider *s : {m_width, m_size, m_opacity, m_fillOpacity}) {
         connect(s, &ValueSlider::started, this, [this] { if (m_c->document()) m_c->document()->beginGesture(); });
         connect(s, &ValueSlider::finished, this, [this] { if (m_c->document()) m_c->document()->endGesture(); });
     }
@@ -296,6 +307,12 @@ void SelectionBar::refresh()
     m_width->setVisible(width);
     m_color->setColor(first->color);
     m_fill->setColor(first->fill);
+    const auto filled = std::find_if(s.begin(), s.end(), [](const ItemPtr &i) { return i->fill.alpha() > 0; });
+    m_fillOpacity->setVisible(filled != s.end());
+    if (filled != s.end()) {
+        m_fillOpacity->setTrack(ValueSlider::Fade, QColor((*filled)->fill.rgb()));
+        m_fillOpacity->setValue((*filled)->fill.alphaF() * 100);
+    }
     m_width->setValue(first->width);
     m_opacity->setValue(first->opacity * 100);
     // Schmales Fenster: Die Größe steht auch im Feld hinter „Schrift“, Doppeln und Kopieren dann unter „Mehr“
