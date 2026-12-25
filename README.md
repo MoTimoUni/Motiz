@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.1.1_amd64.deb
+sudo apt install ./motiz_1.1.2_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
@@ -131,6 +131,12 @@ Einstellungen → „Ablage“. Es gibt zwei Wege:
 Ohne eigene Angabe liegen die Notizen in pCloud unter `Applications/Motiz`.
 
 Änderst du eine Datei an zwei Geräten gleichzeitig, bleiben beide Fassungen erhalten. Gelöschtes landet im Ordner `Papierkorb`.
+
+Stimmt etwas nicht, wird die Wolke oben rot. Antippen zeigt, was los ist und was du tun kannst:
+
+- **Viele Dateien fehlen auf einer Seite**, etwa weil du in pCloud aufgeräumt hast: auch hier löschen, wiederherstellen oder so lassen. Bis du entscheidest, wird nichts gelöscht, alles andere gleicht weiter ab.
+- **Der pCloud-Ordner ist weg oder umbenannt:** alle Notizen wieder hochladen oder einen anderen Ordner wählen.
+- **Eine Datei klemmt:** auslassen, bis sich etwas daran ändert.
 
 ## Selbst bauen
 

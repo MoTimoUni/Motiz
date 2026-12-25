@@ -29,10 +29,20 @@ class TestSync : public QObject {
             return rcloneBackend(R); // rclone mit lokalem Pfad: gleiche Befehle wie bei pCloud
         return folderBackend(R);
     }
-    SyncResult sync(bool mass = false)
+    SyncResult sync(SyncAnswer::Kind kind = SyncAnswer::None, const QStringList &files = {})
     {
         auto b = backend();
-        return syncOnce(L, *b, db, trash, mass);
+        return syncOnce(L, *b, db, trash, {kind, files});
+    }
+    static int pdfs(const QString &dir) { return int(QDir(dir).entryList({"*.pdf"}, QDir::Files).size()); }
+    // Zehn Dateien abgeglichen, dann auf einer Seite 0 bis 7 außerhalb von Motiz gelöscht
+    void lose(const QString &side)
+    {
+        for (int i = 0; i < 10; ++i)
+            put(L + QStringLiteral("/%1.pdf").arg(i), "x", 100);
+        QVERIFY(sync().ok);
+        for (int i = 0; i < 8; ++i)
+            QVERIFY(QFile::remove(side + QStringLiteral("/%1.pdf").arg(i)));
     }
     static void both()
     {
@@ -136,18 +146,152 @@ private slots:
         QCOMPARE(QDir(L).entryList({"*.pdf"}).size(), 4);
     }
 
-    void massDeletionStops_data() { both(); }
-    void massDeletionStops()
+    // Viele Dateien außerhalb von Motiz gelöscht: nichts löschen, fragen, den Rest trotzdem abgleichen
+    void massDeletionAsks_data() { both(); }
+    void massDeletionAsks()
     {
-        for (int i = 0; i < 10; ++i)
+        lose(R);
+        put(L + "/neu.pdf", "neu");
+        put(R + "/9.pdf", "dort geändert");
+        SyncResult r = sync();
+        QVERIFY(!r.ok);
+        QCOMPARE(int(r.problem), int(SyncResult::Missing));
+        QCOMPARE(r.missingThere.size(), 8);
+        QVERIFY(r.missingHere.isEmpty());
+        QCOMPARE(pdfs(L), 11);
+        QCOMPARE(get(R + "/neu.pdf"), "neu");
+        QCOMPARE(get(L + "/9.pdf"), "dort geändert");
+        // Viele neue Dateien ändern das Verhältnis, gefragt bleibt gefragt
+        for (int i = 0; i < 20; ++i)
+            put(L + QStringLiteral("/viel%1.pdf").arg(i), "y");
+        for (int i = 0; i < 2; ++i) {
+            r = sync();
+            QCOMPARE(r.missingThere.size(), 8);
+            QCOMPARE(r.trashed, 0);
+        }
+        // Ja gilt nur für das, was man gesehen hat: „0“ ist inzwischen bearbeitet
+        put(L + "/0.pdf", "weitergeschrieben");
+        const QStringList seen = r.missingThere;
+        r = sync(SyncAnswer::Remove, seen);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.trashed, 7);
+        QCOMPARE(get(R + "/0.pdf"), "weitergeschrieben");
+        QCOMPARE(pdfs(L), 24);
+        QCOMPARE(QDir(trash).entryList({"*.pdf"}).size(), 7);
+        r = sync();
+        QVERIFY(r.ok && !r.any());
+    }
+    void missingHereToo_data() { both(); }
+    void missingHereToo()
+    {
+        lose(L);
+        SyncResult r = sync();
+        QCOMPARE(r.missingHere.size(), 8);
+        QVERIFY(r.missingThere.isEmpty());
+        QCOMPARE(pdfs(R), 10);
+        // Wiederherstellen, und danach ist Ruhe
+        r = sync(SyncAnswer::Restore, r.missingHere);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.down, 8);
+        QCOMPARE(pdfs(L), 10);
+        r = sync();
+        QVERIFY(r.ok && !r.any());
+        // Auf beiden Seiten etwas weg
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(QFile::remove(L + QStringLiteral("/%1.pdf").arg(i)) && QFile::remove(R + QStringLiteral("/%1.pdf").arg(i + 4)));
+        r = sync();
+        QCOMPARE(r.missingHere.size(), 4);
+        QCOMPARE(r.missingThere.size(), 4);
+        r = sync(SyncAnswer::Remove, r.missingHere + r.missingThere);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(pdfs(L), 2);
+        QCOMPARE(pdfs(R), 2);
+        QCOMPARE(QDir(R + "/Papierkorb").entryList({"*.pdf"}).size(), 4);
+    }
+    void leaveAsIs_data() { both(); }
+    void leaveAsIs()
+    {
+        lose(R);
+        SyncResult r = sync(SyncAnswer::Leave, sync().missingThere);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(!r.any());
+        QCOMPARE(pdfs(L), 10);
+        QCOMPARE(pdfs(R), 2);
+        r = sync();
+        QVERIFY(r.ok && !r.any());
+        // Bearbeitet: ab da wieder dabei. Taucht eine drüben mit anderem Inhalt auf: beide Fassungen behalten
+        put(L + "/0.pdf", "weitergeschrieben");
+        put(R + "/1.pdf", "anders");
+        r = sync();
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(get(R + "/0.pdf"), "weitergeschrieben");
+        QCOMPARE(get(L + "/1.pdf"), "x");
+        QCOMPARE(r.conflicts.size(), 1);
+        QCOMPARE(get(L + "/" + r.conflicts[0]), "anders");
+        // Hier gelöscht: vergessen, sonst nichts
+        QVERIFY(QFile::remove(L + "/2.pdf"));
+        r = sync();
+        QVERIFY(r.ok && !r.any());
+        QVERIFY(!sync().any());
+    }
+    // Der ganze Notizordner ist weg, aber es sind nur wenige Dateien
+    void allGoneAsks()
+    {
+        for (int i = 0; i < 3; ++i)
             put(L + QStringLiteral("/%1.pdf").arg(i), "x", 100);
         QVERIFY(sync().ok);
-        for (int i = 0; i < 8; ++i)
-            QFile::remove(R + QStringLiteral("/%1.pdf").arg(i));
-        QVERIFY(!sync().ok);
-        QCOMPARE(QDir(L).entryList({"*.pdf"}).size(), 10);
-        QVERIFY(sync(true).ok);
-        QCOMPARE(QDir(L).entryList({"*.pdf"}).size(), 2);
+        QVERIFY(QDir(L).removeRecursively() && QDir().mkpath(L));
+        const SyncResult r = sync();
+        QCOMPARE(int(r.problem), int(SyncResult::Missing));
+        QCOMPARE(pdfs(R), 3);
+        QVERIFY(sync(SyncAnswer::Restore, r.missingHere).ok);
+        QCOMPARE(pdfs(L), 3);
+    }
+    void renewFolder_data() { both(); }
+    void renewFolder()
+    {
+        put(L + "/a.pdf", "A", 100);
+        put(L + "/b.pdf", "B", 100);
+        QVERIFY(sync().ok);
+        QVERIFY(QDir(R).removeRecursively()); // in pCloud gelöscht oder umbenannt
+        SyncResult r = sync();
+        QCOMPARE(int(r.problem), int(SyncResult::Replaced));
+        QCOMPARE(pdfs(L), 2);
+        QDir().mkpath(R);
+        put(R + "/b.pdf", "anders", 50);
+        put(R + "/c.pdf", "C", 50);
+        QCOMPARE(int(sync(SyncAnswer::Remove).problem), int(SyncResult::Replaced));
+        r = sync(SyncAnswer::Renew);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(get(R + "/a.pdf"), "A");
+        QCOMPARE(get(L + "/c.pdf"), "C");
+        QCOMPARE(r.conflicts.size(), 1);
+        QCOMPARE(get(L + "/" + r.conflicts[0]), "anders");
+        r = sync();
+        QVERIFY(r.ok && !r.any());
+    }
+    // Eine Datei klemmt: Der Rest geht durch, und man kann sie auslassen
+    void stuckFileCanBeSkipped()
+    {
+        put(L + "/a.pdf", "A", 100);
+        QVERIFY(sync().ok);
+        QVERIFY(QDir().mkpath(R + "/b.pdf")); // ein Ordner, der so heißt wie die Datei
+        put(R + "/b.pdf/x.txt", "x");
+        put(L + "/b.pdf", "B", 100);
+        put(L + "/c.pdf", "C", 100);
+        SyncResult r = sync();
+        QCOMPARE(int(r.problem), int(SyncResult::Other));
+        QCOMPARE(r.stuck, QStringList("b.pdf"));
+        QCOMPARE(get(R + "/c.pdf"), "C");
+        r = sync(SyncAnswer::Leave, r.stuck);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(sync().ok);
+        QCOMPARE(get(L + "/b.pdf"), "B");
+        // Hindernis weg und Datei geändert: geht von selbst wieder
+        QVERIFY(QDir(R + "/b.pdf").removeRecursively());
+        put(L + "/b.pdf", "B neu");
+        QVERIFY(sync().ok);
+        QCOMPARE(get(R + "/b.pdf"), "B neu");
     }
 
     void firstSyncWithExistingFiles_data() { both(); }

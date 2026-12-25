@@ -117,6 +117,7 @@ private:
     void newMenu(QWidget *anchor);
     void insertMenu();
     void statusMenu();
+    void solveSync();                     // Abgleich gestört: was ist los, was soll geschehen?
     void mainMenu();
     void tabMenu(int i, const QRect &part);
     void pageMenu(QWidget *anchor);
@@ -135,6 +136,7 @@ private:
 
     ToolState *m_tools;
     SyncService *m_sync;
+    QString m_syncTold;                   // Störung, auf die schon hingewiesen wurde
     Updater *m_updater;
     bool m_restart = false;
     std::vector<Tab> m_docs;

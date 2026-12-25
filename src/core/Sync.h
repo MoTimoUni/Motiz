@@ -6,6 +6,8 @@
 //  - Es geht nie etwas verloren: Bei Änderungen auf beiden Seiten bleiben beide Fassungen erhalten.
 //  - Gelöschtes wandert in einen Papierkorb, statt endgültig zu verschwinden.
 //  - Ist die Gegenseite nicht erreichbar oder verdächtig leer, passiert gar nichts.
+//  - Fehlen auf einmal viele Dateien, bleiben sie liegen, bis der Benutzer entscheidet. Der Rest gleicht weiter ab.
+//  - Jede Störung lässt sich in Motiz beheben oder übergehen, auch wenn sie außerhalb entstanden ist.
 
 #include "Platform.h"
 
@@ -13,6 +15,7 @@
 #include <QHash>
 #include <QMap>
 #include <QObject>
+#include <QSet>
 #include <QThread>
 #include <QTimer>
 #include <atomic>
@@ -43,16 +46,32 @@ std::unique_ptr<SyncBackend> folderBackend(const QString &root);
 std::unique_ptr<SyncBackend> rcloneBackend(const QString &remote, const QString &program = QStringLiteral("rclone"));
 
 struct SyncResult {
+    enum Problem { None, Missing, Replaced, Other };
     bool ok = false;
+    Problem problem = Other;
     QString error;
+    QStringList missingHere, missingThere; // Missing: hier bzw. in pCloud verschwunden, noch nichts gelöscht
+    QStringList stuck;                     // damit klappte etwas nicht
     int up = 0, down = 0, trashed = 0;
     QStringList conflicts;
     bool any() const { return up || down || trashed || !conflicts.isEmpty(); }
 };
 
+// Was der Benutzer zu einer Störung entschieden hat. Gilt nur für die Dateien, die er dabei gesehen hat.
+struct SyncAnswer {
+    enum Kind {
+        None,
+        Remove,  // auf der anderen Seite auch löschen
+        Restore, // auf der anderen Seite wiederherstellen
+        Leave,   // so lassen, bis sich an der Datei etwas ändert
+        Renew    // pCloud-Ordner neu einrichten, alles bleibt erhalten
+    } kind = None;
+    QStringList files;
+};
+
 // Ein Durchlauf. dbFile merkt sich den letzten gemeinsamen Stand.
 SyncResult syncOnce(const QString &localRoot, SyncBackend &backend, const QString &dbFile, const QString &localTrash,
-                    bool allowMassDelete = false, const std::atomic_bool *cancel = nullptr);
+                    const SyncAnswer &answer = {}, const std::atomic_bool *cancel = nullptr);
 
 struct SyncConfig {
     enum Mode { Off, Folder, Rclone } mode = Off;
@@ -81,6 +100,10 @@ public:
     void syncNow();
     State state() const { return m_state; }
     QString message() const { return m_message; }
+    // Bei Error: woran es liegt und welche Dateien betroffen sind
+    const SyncResult &last() const { return m_last; }
+    QStringList stuck() const { return m_stuck; } // schon zum zweiten Mal, also kein kurzer Aussetzer
+    void answer(const SyncAnswer &a);
 
     // Anmeldung bei pCloud im Browser. Läuft hier statt im Einstellungsfenster, damit sie weitergeht,
     // wenn man es schließt, um den Browser zu sehen.
@@ -100,6 +123,9 @@ private:
     SyncConfig m_cfg;
     State m_state = Off;
     QString m_message;
+    SyncResult m_last;
+    SyncAnswer m_answer;
+    QStringList m_stuck;
     QTimer m_soon, m_periodic;
     QThread *m_thread = nullptr;
     std::shared_ptr<std::atomic_bool> m_cancel;

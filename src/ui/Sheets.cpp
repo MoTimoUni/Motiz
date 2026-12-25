@@ -581,12 +581,33 @@ void Sheet::ask(QWidget *w, const QString &title, const QString &label, const QS
     e->selectAll();
 }
 
-Sheet *Sheet::choose(QWidget *w, const QString &title, const QString &text, const QVector<MenuItem> &items)
+Sheet *Sheet::choose(QWidget *w, const QString &title, const QString &text, const QVector<MenuItem> &items, const QStringList &files)
 {
     auto *s = new Sheet(w, title, 480);
     auto *l = dimLabel(text);
     l->setWordWrap(true);
     s->body()->addWidget(l);
+    if (!files.isEmpty()) {
+        auto *names = new QLabel(files.join(u'\n'));
+        names->setObjectName("clear");
+        names->setTextFormat(Qt::PlainText);
+        names->setFont(theme::font(13, 500));
+        names->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        auto *a = new QScrollArea;
+        a->setObjectName("files");
+        a->setFrameShape(QFrame::NoFrame);
+        a->setWidgetResizable(true);
+        a->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        a->viewport()->setAutoFillBackground(false);
+        a->setWidget(names);
+        names->setAutoFillBackground(false);
+        // Eine halbe Zeile schaut hervor: Da geht es weiter
+        const int line = QFontMetrics(names->font()).lineSpacing(), all = names->sizeHint().height();
+        a->setMaximumHeight(std::min(all, line * 11 / 2));
+        a->setMinimumHeight(std::min(all, line * 5 / 2));
+        Flick::on(a);
+        s->body()->addWidget(a, 1);
+    }
     for (const MenuItem &i : items) {
         auto *b = new MenuRow(i);
         connect(b, &QAbstractButton::clicked, s, [s, run = i.run] {

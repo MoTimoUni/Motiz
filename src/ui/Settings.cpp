@@ -247,8 +247,17 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
     row->setContentsMargins(0, 0, 0, 0);
     auto *state = dimLabel(sync->message());
     auto *now = new TextButton(tr("Jetzt abgleichen"), TextButton::Tonal, "sync");
+    auto *solve = new TextButton(tr("Lösen"), TextButton::Primary);
+    solve->setObjectName("solve-sync");
+    const auto stateText = [=] {
+        state->setText(sync->message());
+        solve->setVisible(sync->state() == SyncService::Error);
+    };
     row->addWidget(state, 1);
+    row->addWidget(solve);
     row->addWidget(now);
+    stateText();
+    connect(solve, &QAbstractButton::clicked, this, &Settings::solveSync);
     v->addWidget(sw);
     v->addWidget(dimLabel(tr("Wird eine Datei an zwei Stellen geändert, bleiben beide Fassungen erhalten. Gelöschtes landet im Ordner „Papierkorb“.")));
     const auto show = [=](int m) {
@@ -258,7 +267,7 @@ void Settings::storage(QVBoxLayout *v, SyncService *sync)
         rw->setVisible(m == SyncConfig::Rclone);
     };
     show(int(cfg.mode));
-    connect(sync, &SyncService::stateChanged, state, [=] { state->setText(sync->message()); });
+    connect(sync, &SyncService::stateChanged, state, stateText);
 
     const auto store = [=] {
         SyncConfig c;

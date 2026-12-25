@@ -1,5 +1,6 @@
 // Seltenere Abläufe: gedrehte Seiten, Tabellen umbauen, Passwort, Änderungen von außen, Sitzung, Abgleich.
 #include "uihelpers.h"
+#include "ui/Stage.h"
 
 #include <QDesktopServices>
 
@@ -295,6 +296,127 @@ private slots:
         sync->syncNow();
         QTRY_COMPARE_WITH_TIMEOUT(u.d()->pageCount(), 2, 8000);
         QCOMPARE(u.items(), 1);
+        SyncConfig{}.save();
+        sync->reload();
+    }
+    // Außerhalb von Motiz aufgeräumt: Es fragt, und jede Störung hat einen Ausweg
+    void brokenSyncCanBeSolved()
+    {
+        Ui u({900, 700});
+        const QString lib = paths::library(), drive = u.dir.path() + "/pCloudDrive", cloud = drive + "/Motiz";
+        QDir().mkpath(drive);
+        const QByteArray pdf = foreignPdf(1);
+        const auto put = [&](const QString &f, const QByteArray &b) { QVERIFY(paths::writeAtomically(f, b, nullptr)); };
+        const auto count = [](const QString &d) { return int(QDir(d).entryList({"*.pdf"}, QDir::Files).size()); };
+        for (int i = 0; i < 12; ++i)
+            put(lib + QStringLiteral("/Notiz 2026-12-24 13-%1.pdf").arg(i + 10), pdf);
+        SyncConfig c;
+        c.mode = SyncConfig::Folder;
+        c.folder = cloud;
+        c.save();
+        auto *sync = u.w->findChild<SyncService *>();
+        sync->reload();
+        QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Idle, 8000);
+        QCOMPARE(count(cloud), 12);
+        const auto lose = [&](const QString &d) {
+            for (const QString &f : QDir(d).entryList({"Notiz*.pdf"}, QDir::Files).mid(0, 10))
+                QVERIFY(QFile::remove(d + "/" + f));
+            sync->syncNow();
+            QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Error, 8000);
+        };
+        const auto card = [&] {
+            u.touchTap(u.mid(u.find("btn-status")));
+            QTRY_VERIFY(u.find("menu-cloudbad"));
+            QTest::qWait(250);
+            u.shot("abgleich-menue");
+            u.touchTap(u.mid(u.find("menu-cloudbad")));
+            QTRY_VERIFY(u.find("solve-sync-card"));
+            QTest::qWait(400);
+        };
+        const auto choose = [&](const char *row) {
+            u.touchTap(u.mid(u.find(row)));
+            QTRY_VERIFY(!u.find("solve-sync-card"));
+            QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Idle, 8000);
+        };
+        // In pCloud gelöscht. Der Hinweis führt direkt zur Frage
+        lose(cloud);
+        auto *t = u.w->findChild<Toast *>();
+        QTRY_VERIFY(t->isVisible() && t->button()->isVisible());
+        QTest::qWait(250);
+        u.shot("abgleich-hinweis");
+        u.touchTap(u.mid(t->button()));
+        QTRY_VERIFY(u.find("solve-sync-card"));
+        QTest::qWait(400);
+        u.shot("abgleich-frage");
+        // Wegtippen heißt später: nichts passiert, und es drängelt nicht
+        QTest::keyClick(Sheet::active(), Qt::Key_Escape);
+        QTRY_VERIFY(!u.find("solve-sync-card"));
+        t->hide();
+        sync->syncNow();
+        QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Error, 8000);
+        QVERIFY(!t->isVisible());
+        QCOMPARE(count(lib), 12);
+        card();
+        choose("menu-trash");
+        QCOMPARE(count(lib), 2);
+        QCOMPARE(count(cloud), 2);
+        // Hier gelöscht, wiederholen
+        for (int i = 0; i < 12; ++i)
+            put(lib + QStringLiteral("/Notiz B%1.pdf").arg(i + 10), pdf);
+        sync->syncNow();
+        QTRY_COMPARE_WITH_TIMEOUT(count(cloud), 14, 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Idle, 8000);
+        lose(lib);
+        card();
+        u.shot("abgleich-hier");
+        choose("menu-download");
+        QCOMPARE(count(lib), 14);
+        // So lassen, diesmal über die Einstellungen
+        lose(cloud);
+        u.w->openSettings(Settings::Storage);
+        QTRY_VERIFY(u.find("solve-sync"));
+        QTest::qWait(400);
+        u.shot("abgleich-einstellungen");
+        QTest::mouseClick(u.find("solve-sync"), Qt::LeftButton);
+        QTRY_VERIFY(u.find("solve-sync-card"));
+        QTest::qWait(400);
+        choose("menu-check");
+        QCOMPARE(count(lib), 14);
+        QCOMPARE(count(cloud), 4);
+        // Ganzer Ordner in pCloud weg
+        QVERIFY(QDir(cloud).removeRecursively());
+        sync->syncNow();
+        QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Error, 8000);
+        theme::setDark(true);
+        u.w->resize(560, 460); // kleinstes Fenster
+        QTest::qWait(200);
+        card();
+        u.shot("abgleich-ordner");
+        choose("menu-cloud");
+        QCOMPARE(count(cloud), 14);
+        lose(cloud);
+        card();
+        u.shot("abgleich-klein");
+        choose("menu-cloud");
+        QCOMPARE(count(cloud), 14);
+        u.w->resize(900, 700);
+        // Eine Datei klemmt. Auslassen gibt es erst, wenn es wirklich an ihr liegt
+        QVERIFY(QDir().mkpath(cloud + "/Klemmt.pdf/x"));
+        put(lib + "/Klemmt.pdf", pdf);
+        sync->syncNow();
+        QTRY_COMPARE_WITH_TIMEOUT(sync->state(), SyncService::Error, 8000);
+        card();
+        QVERIFY(!u.find("menu-check"));
+        u.touchTap(u.mid(u.find("menu-sync")));
+        QTRY_VERIFY(!sync->stuck().isEmpty() && sync->state() == SyncService::Error);
+        QTest::qWait(250);
+        card();
+        u.shot("abgleich-klemmt");
+        choose("menu-check");
+        QVERIFY(QFile::exists(lib + "/Klemmt.pdf"));
+        u.w->solveSync(); // zu spät getippt: keine leere Karte
+        QVERIFY(!u.find("solve-sync-card"));
+        theme::setDark(false);
         SyncConfig{}.save();
         sync->reload();
     }

@@ -21,6 +21,7 @@ signals:
     void captions(bool on);
     void frameChanged();
     void libraryChanged();
+    void solveSync();
 private:
     QWidget *page(const std::function<void(QVBoxLayout *)> &fill);
     void writing(QVBoxLayout *v, ToolState *t);

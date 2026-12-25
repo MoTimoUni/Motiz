@@ -17,6 +17,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTemporaryDir>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -281,6 +282,11 @@ std::unique_ptr<SyncBackend> rcloneBackend(const QString &remote, const QString 
 namespace {
 struct Entry {
     RemoteFile l, r;
+    enum Mark {
+        Normal,
+        Left,   // so gelassen: nicht anfassen, solange beide Seiten sind wie hier vermerkt (fehlt: 0, 0)
+        Waiting // auf einer Seite verschwunden, der Benutzer ist gefragt
+    } mark = Normal;
 };
 using Db = QMap<QString, Entry>;
 
@@ -293,7 +299,7 @@ Db loadDb(const QString &file)
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     for (auto it = o.begin(); it != o.end(); ++it) {
         const QJsonArray a = it.value().toArray();
-        db.insert(it.key(), {{a[0].toInteger(), a[1].toInteger()}, {a[2].toInteger(), a[3].toInteger()}});
+        db.insert(it.key(), {{a[0].toInteger(), a[1].toInteger()}, {a[2].toInteger(), a[3].toInteger()}, Entry::Mark(a.at(4).toInt())});
     }
     return db;
 }
@@ -301,13 +307,17 @@ Db loadDb(const QString &file)
 void saveDb(const QString &file, const Db &db)
 {
     QJsonObject o;
-    for (auto it = db.begin(); it != db.end(); ++it)
-        o[it.key()] = QJsonArray{it->l.size, it->l.mtime, it->r.size, it->r.mtime};
+    for (auto it = db.begin(); it != db.end(); ++it) {
+        QJsonArray a{it->l.size, it->l.mtime, it->r.size, it->r.mtime};
+        if (it->mark != Entry::Normal)
+            a << int(it->mark);
+        o[it.key()] = a;
+    }
     paths::writeAtomically(file, QJsonDocument(o).toJson(QJsonDocument::Compact), nullptr);
 }
 } // namespace
 
-SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile, const QString &localTrash, bool allowMass,
+SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile, const QString &localTrash, const SyncAnswer &answer,
                     const std::atomic_bool *cancel)
 {
     SyncResult res;
@@ -321,8 +331,11 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
     if (!be.list(remote, initialized, &res.error))
         return res;
     if (!initialized) {
+        if (answer.kind == SyncAnswer::Renew)
+            db.clear(); // wie beim ersten Mal: beide Seiten zusammenführen
         if (!db.isEmpty()) {
             // Früher gab es hier schon einen Abgleich: vermutlich falscher oder nicht eingehängter Ordner
+            res.problem = SyncResult::Replaced;
             res.error = lang::t("Der pCloud-Ordner sieht leer oder ausgetauscht aus. Zur Sicherheit wurde nichts verändert.");
             return res;
         }
@@ -331,23 +344,54 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
     }
     const FileMap local = listFolder(root);
 
-    // Notbremse gegen Massenlöschung
-    int gone = 0;
-    for (auto it = db.cbegin(); it != db.cend(); ++it)
-        gone += local.contains(it.key()) != remote.contains(it.key());
-    if (!allowMass && gone > 5 && gone * 2 > db.size()) {
-        res.error = lang::t("%1 Dateien fehlen auf einer Seite. Zur Sicherheit wurde nichts gelöscht.").arg(gone);
-        return res;
+    // So gelassene Dateien, an denen sich etwas geändert hat, sind wieder wie neue: Gelöscht wird dabei nie etwas
+    for (const QString &rel : db.keys())
+        if (const Entry e = db[rel]; e.mark == Entry::Left && !(e.l == local.value(rel) && e.r == remote.value(rel)))
+            db.remove(rel);
+    // Auf einer Seite verschwunden, auf der anderen unverändert: hieße löschen
+    const auto vanished = [&](const QString &rel) {
+        const auto e = db.constFind(rel);
+        const bool L = local.contains(rel), R = remote.contains(rel);
+        return e != db.cend() && e->mark != Entry::Left && L != R && (L ? local.value(rel) == e->l : remote.value(rel) == e->r);
+    };
+    QSet<QString> agreed; // Löschen bestätigt
+    for (const QString &rel : answer.files) {
+        if (answer.kind == SyncAnswer::Leave && (local.contains(rel) || remote.contains(rel)))
+            db[rel] = {local.value(rel), remote.value(rel), Entry::Left};
+        else if (answer.kind == SyncAnswer::Restore && vanished(rel))
+            db.remove(rel);
+        else if (answer.kind == SyncAnswer::Remove && vanished(rel))
+            agreed << rel;
     }
+    // Notbremse gegen Massenlöschung: Diese Dateien bleiben liegen, bis der Benutzer entscheidet.
+    // Einmal gefragt, gilt das weiter, auch wenn sich das Verhältnis durch neue Dateien verschiebt.
+    int gone = 0, count = 0;
+    for (auto it = db.cbegin(); it != db.cend(); ++it) {
+        count += it->mark != Entry::Left;
+        gone += !agreed.contains(it.key()) && vanished(it.key());
+    }
+    const bool many = (gone > 5 && gone * 2 > count) || (gone > 2 && gone == count);
+    for (auto it = db.begin(); it != db.end(); ++it) {
+        if (it->mark == Entry::Left)
+            continue;
+        const bool wait = !agreed.contains(it.key()) && vanished(it.key()) && (many || it->mark == Entry::Waiting);
+        it->mark = wait ? Entry::Waiting : Entry::Normal;
+        if (wait)
+            (local.contains(it.key()) ? res.missingThere : res.missingHere) << it.key();
+    }
+    const int waiting = int(res.missingHere.size() + res.missingThere.size());
+    saveDb(dbFile, db);
 
     QStringList all = local.keys();
     for (const QString &k : remote.keys())
         if (!local.contains(k))
             all << k;
     QString firstError;
-    auto fail = [&](const QString &e) {
+    auto fail = [&](const QString &rel, const QString &e) {
         if (firstError.isEmpty())
             firstError = e;
+        if (!res.stuck.contains(rel))
+            res.stuck << rel;
     };
     auto record = [&](const QString &rel) {
         RemoteFile r;
@@ -355,7 +399,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
         if (be.stat(rel, r, &e))
             db[rel] = {statFile(root + "/" + rel), r};
         else
-            fail(e);
+            fail(rel, e);
         saveDb(dbFile, db); // nach jeder Datei, falls abgebrochen wird
     };
 
@@ -364,6 +408,8 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             res.error = lang::t("Abgebrochen");
             return res;
         }
+        if (db.value(rel).mark != Entry::Normal)
+            continue;
         const bool L = local.contains(rel), R = remote.contains(rel), known = db.contains(rel);
         const QString lp = root + "/" + rel;
         QString err;
@@ -372,7 +418,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             // danach nicht mehr überein und der nächste Lauf holt es nach.
             const RemoteFile before = statFile(lp);
             if (!be.put(lp, rel, &err))
-                return fail(err);
+                return fail(rel, err);
             ++res.up;
             record(rel);
             db[rel].l = before;
@@ -382,7 +428,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             if (QFileInfo::exists(lp) && !(statFile(lp) == local.value(rel)))
                 return; // gerade eben lokal geändert, nächster Lauf entscheidet
             if (!be.get(rel, lp, &err))
-                return fail(err);
+                return fail(rel, err);
             ++res.down;
             record(rel);
         };
@@ -403,7 +449,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             QTemporaryDir tmp;
             const QString t = tmp.filePath("r.pdf");
             if (!be.get(rel, t, &err)) {
-                fail(err);
+                fail(rel, err);
                 continue;
             }
             if (hashOf(t) == hashOf(lp)) {
@@ -414,7 +460,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             const QString keep = paths::freeName(f.path() + "/" + f.completeBaseName() +
                                                  lang::t(" (pCloud-Fassung %1)").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm")) + ".pdf");
             if (!copyAtomic(t, keep, &err)) {
-                fail(err);
+                fail(rel, err);
                 continue;
             }
             res.conflicts << QFileInfo(keep).fileName();
@@ -431,7 +477,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
                     ++res.trashed;
                     db.remove(rel);
                 } else {
-                    fail(err);
+                    fail(rel, err);
                 }
             } else {
                 upload();
@@ -442,7 +488,7 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
                     ++res.trashed;
                     db.remove(rel);
                 } else {
-                    fail(err);
+                    fail(rel, err);
                 }
             } else {
                 download();
@@ -455,7 +501,14 @@ SyncResult syncOnce(const QString &root, SyncBackend &be, const QString &dbFile,
             db.remove(k);
     saveDb(dbFile, db);
     res.error = firstError;
-    res.ok = firstError.isEmpty();
+    res.ok = firstError.isEmpty() && !waiting;
+    res.problem = res.ok ? SyncResult::None : waiting ? SyncResult::Missing : SyncResult::Other;
+    if (waiting)
+        res.error = (res.missingHere.isEmpty()    ? lang::t("In pCloud fehlen Dateien (%1).")
+                     : res.missingThere.isEmpty() ? lang::t("Auf diesem Gerät fehlen Dateien (%1).")
+                                                  : lang::t("Hier und in pCloud fehlen Dateien (%1)."))
+                        .arg(waiting) +
+                    " " + (firstError.isEmpty() ? lang::t("Alles andere ist abgeglichen.") : firstError);
     return res;
 }
 
@@ -560,6 +613,8 @@ SyncService::~SyncService()
 void SyncService::reload()
 {
     m_cfg = SyncConfig::load();
+    m_answer = {}; // galt für den Ordner davor
+    m_stuck.clear();
     if (m_cfg.mode == SyncConfig::Off) {
         m_periodic.stop();
         m_soon.stop();
@@ -610,6 +665,12 @@ void SyncService::cancelLogin()
         m_login->kill();
 }
 
+void SyncService::answer(const SyncAnswer &a)
+{
+    m_answer = a;
+    syncNow();
+}
+
 void SyncService::syncSoon()
 {
     if (m_cfg.mode != SyncConfig::Off && m_state != NeedLogin)
@@ -635,9 +696,9 @@ void SyncService::syncNow()
                                                                     QCryptographicHash::Sha1).toHex().left(12));
     m_cancel = std::make_shared<std::atomic_bool>(false);
     const auto cancel = m_cancel;
-    m_thread = QThread::create([this, cfg, root, data, id, cancel, prog = program] {
+    m_thread = QThread::create([this, cfg, root, data, id, cancel, prog = program, answer = std::exchange(m_answer, {})] {
         const auto be = cfg.mode == SyncConfig::Folder ? folderBackend(cfg.folder) : rcloneBackend(cfg.remote, prog);
-        const SyncResult r = syncOnce(root, *be, data + "/abgleich-" + id + ".json", data + "/Papierkorb", false, cancel.get());
+        const SyncResult r = syncOnce(root, *be, data + "/abgleich-" + id + ".json", data + "/Papierkorb", answer, cancel.get());
         QMetaObject::invokeMethod(this, [this, r] { finished(r); });
     });
     m_thread->start(QThread::LowPriority);
@@ -648,6 +709,11 @@ void SyncService::finished(const SyncResult &r)
     m_thread->wait();
     m_thread->deleteLater();
     m_thread = nullptr;
+    m_stuck.clear();
+    for (const QString &f : r.stuck)
+        if (m_last.stuck.contains(f))
+            m_stuck << f;
+    m_last = r;
     if (r.ok) {
         m_state = Idle;
         m_message = tr("Mit pCloud abgeglichen um %1").arg(lang::time(QTime::currentTime()));

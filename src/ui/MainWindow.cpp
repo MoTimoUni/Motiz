@@ -182,7 +182,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     });
     connect(m_start, &StartPage::openSettings, this, [this](bool cloud) { openSettings(cloud ? Settings::Storage : Settings::Writing); });
     connect(m_start, &StartPage::message, this, [this](const QString &t) { toast(t); });
-    connect(m_sync, &SyncService::stateChanged, this, &MainWindow::refreshSaveState);
+    connect(m_sync, &SyncService::stateChanged, this, [this] {
+        refreshSaveState();
+        if (m_sync->state() == SyncService::Idle)
+            m_syncTold.clear();
+        // Von selbst löst sich das nicht: einmal fragen. Fehlt nur die Verbindung, reicht die rote Wolke
+        const SyncResult::Problem p = m_sync->last().problem;
+        if (m_sync->state() != SyncService::Error || (p != SyncResult::Missing && p != SyncResult::Replaced) || m_syncTold == m_sync->message())
+            return;
+        m_syncTold = m_sync->message();
+        m_toast->say(m_syncTold, 12000, tr("Lösen"), [this] { solveSync(); });
+    });
     connect(m_sync, &SyncService::filesChanged, this, [this] {
         for (Tab &t : m_docs)
             t.doc->checkExternalChange();
@@ -1370,6 +1380,10 @@ void MainWindow::openSettings(int page)
     connect(s, &Settings::captions, m_dock, &Dock::setCaptions);
     connect(s, &Settings::frameChanged, this, &MainWindow::applyFrame, Qt::QueuedConnection);
     connect(s, &Settings::libraryChanged, m_start, &StartPage::refresh);
+    connect(s, &Settings::solveSync, this, [this, s] {
+        s->done();
+        solveSync();
+    });
     connect(s, &QObject::destroyed, m_start, &StartPage::refresh);
     s->open();
 }
@@ -1417,6 +1431,17 @@ void MainWindow::statusMenu()
         l << m;
     }
     const SyncService::State st = m_sync->state();
+    if (st == SyncService::Error) {
+        const SyncResult::Problem p = m_sync->last().problem;
+        MenuItem c{"cloudbad", p == SyncResult::Missing ? tr("Fehlende Dateien klären") : tr("Abgleich klappt nicht"), [this] { solveSync(); }};
+        c.danger = true;
+        c.sub = m_sync->message();
+        if (c.sub.size() > 70) // ganz steht es auf der Karte
+            c.sub = c.sub.left(69) + "…";
+        l << c;
+        Menu::open(m_status, l);
+        return;
+    }
     const bool open = st == SyncService::Off || st == SyncService::NeedLogin;
     MenuItem c{open ? "cloudoff" : "sync", st == SyncService::Off ? tr("pCloud verbinden") : open ? tr("Bei pCloud anmelden") : tr("Mit pCloud abgleichen"), [this, open] {
                    if (open)
@@ -1427,6 +1452,76 @@ void MainWindow::statusMenu()
     c.sub = m_sync->message();
     l << c;
     Menu::open(m_status, l);
+}
+
+void MainWindow::solveSync()
+{
+    const SyncResult r = m_sync->last();
+    if (r.ok) // hat sich inzwischen erledigt
+        return toast(m_sync->message());
+    const auto row = [](const QString &icon, const QString &text, const QString &sub, const std::function<void()> &f, bool danger = false) {
+        MenuItem i{icon, text, f, true, false, danger};
+        i.sub = sub;
+        return i;
+    };
+    const auto answer = [this](SyncAnswer::Kind kind, const QStringList &files = {}) {
+        return [=, this] {
+            m_sync->answer({kind, files});
+            toast(m_sync->message());
+        };
+    };
+    const auto names = [](QStringList files) {
+        for (QString &f : files)
+            if (f.endsWith(".pdf", Qt::CaseInsensitive))
+                f.chop(4);
+        return files;
+    };
+    const MenuItem again = row("sync", tr("Noch einmal versuchen"), {}, [this] {
+        m_sync->syncNow();
+        toast(m_sync->message());
+    });
+    const MenuItem setup = row("settings", tr("Einstellungen öffnen"), tr("Anderer Ordner, neu anmelden oder ausschalten"), [this] { openSettings(Settings::Storage); });
+    Sheet *s = nullptr;
+    if (r.problem == SyncResult::Missing) {
+        const QStringList files = r.missingHere + r.missingThere;
+        QVector<MenuItem> l;
+        QString title, text;
+        if (r.missingHere.isEmpty()) {
+            title = tr("In pCloud fehlen Dateien");
+            text = tr("Sie wurden dort gelöscht oder verschoben. Auf diesem Gerät sind sie noch da.");
+            l << row("trash", tr("Hier auch löschen"), tr("Kommt in den Papierkorb von Motiz"), answer(SyncAnswer::Remove, files), true)
+              << row("cloud", tr("Wieder hochladen"), tr("Dann sind sie auf allen Geräten wieder da"), answer(SyncAnswer::Restore, files))
+              << row("check", tr("So lassen"), tr("Bleibt nur auf diesem Gerät, bis du etwas daran änderst"), answer(SyncAnswer::Leave, files));
+        } else if (r.missingThere.isEmpty()) {
+            title = tr("Auf diesem Gerät fehlen Dateien");
+            text = tr("Sie wurden hier gelöscht oder verschoben. In pCloud sind sie noch da.");
+            l << row("trash", tr("In pCloud auch löschen"), tr("Kommt dort in den Ordner „Papierkorb“"), answer(SyncAnswer::Remove, files), true)
+              << row("download", tr("Wieder herunterladen"), tr("Dann sind sie auch hier wieder da"), answer(SyncAnswer::Restore, files))
+              << row("check", tr("So lassen"), tr("Bleibt nur in pCloud, bis sich dort etwas daran ändert"), answer(SyncAnswer::Leave, files));
+        } else {
+            title = tr("Hier und in pCloud fehlen Dateien");
+            text = tr("Manche wurden hier gelöscht oder verschoben, andere in pCloud. Auf der anderen Seite sind sie noch da.");
+            l << row("trash", tr("Überall löschen"), tr("Kommt in den Papierkorb"), answer(SyncAnswer::Remove, files), true)
+              << row("sync", tr("Überall wiederherstellen"), tr("Dann sind sie auf allen Geräten wieder da"), answer(SyncAnswer::Restore, files))
+              << row("check", tr("So lassen"), tr("Bleibt, wo es ist, bis sich etwas daran ändert"), answer(SyncAnswer::Leave, files));
+        }
+        s = Sheet::choose(this, title, text, l, names(files));
+    } else if (r.problem == SyncResult::Replaced) {
+        const SyncConfig cfg = SyncConfig::load();
+        s = Sheet::choose(this, tr("Der pCloud-Ordner ist weg oder neu"),
+                          tr("Motiz erkennt „%1“ nicht wieder. Vielleicht wurde der Ordner gelöscht oder umbenannt, oder pCloud ist noch nicht fertig gestartet. Die Notizen auf diesem Gerät sind noch da.")
+                              .arg(cfg.mode == SyncConfig::Folder ? shortPath(cfg.folder) : cfg.remotePath()),
+                          {again, row("cloud", tr("Alle Notizen wieder hochladen"), tr("Richtet den Ordner neu ein und löscht nichts"), answer(SyncAnswer::Renew)), setup});
+    } else {
+        QVector<MenuItem> l{again};
+        // Klemmt nur eine Datei, soll sie nicht für immer stören
+        const QStringList files = m_sync->stuck();
+        if (!files.isEmpty())
+            l << row("check", tr("Diese Dateien auslassen"), tr("Motiz versucht es wieder, sobald sich etwas daran ändert"), answer(SyncAnswer::Leave, files));
+        l << setup;
+        s = Sheet::choose(this, tr("Der Abgleich klappt nicht"), m_sync->message(), l, files.size() > 1 ? names(files) : QStringList()); // eine allein steht schon in der Meldung
+    }
+    s->setObjectName("solve-sync-card");
 }
 
 void MainWindow::mainMenu()
