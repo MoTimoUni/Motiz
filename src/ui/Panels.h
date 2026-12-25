@@ -64,6 +64,8 @@ signals:
 void paintPaper(QPainter &p, const QRectF &r, const Template &t, double spacing = 0);
 QString templateShort(Template::Kind k);
 
+QColor lineOn(const QColor &paper); // Linienfarbe, die sich auf diesem Papier zeigt
+
 // Auswahl einer Papiervorlage samt Linienabstand und Papierfarbe
 class TemplatePicker : public QWidget {
     Q_OBJECT
@@ -74,7 +76,9 @@ public:
 signals:
     void changed();
 private:
+    void mixPaper();
     Template m_t;
+    QColor m_own; // selbst gemischte Papierfarbe
     TileGroup *m_kind, *m_paper;
     ValueSlider *m_space;
 };

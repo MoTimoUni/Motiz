@@ -458,6 +458,22 @@ QString templateShort(Template::Kind k)
     return lang::t(n[int(k)]);
 }
 
+static const QVector<QPair<QColor, const char *>> &papers()
+{
+    static const QVector<QPair<QColor, const char *>> l = {
+        {QColor(Qt::white), "Weiß"}, {QColor("#FFFBEF"), "Creme"}, {QColor("#F3F5F7"), "Hellgrau"}, {QColor("#FFF9C9"), "Hellgelb"}, {QColor("#22262E"), "Dunkel"}};
+    return l;
+}
+
+// Linien, die sich auf jeder Papierfarbe zeigen, ohne aufdringlich zu sein
+QColor lineOn(const QColor &paper)
+{
+    if (paper == papers().last().first)
+        return QColor("#4A5361");
+    const int l = qGray(paper.rgb());
+    return l > 225 ? Template().line : l < 128 ? theme::mix(paper, Qt::white, 0.3) : theme::mix(paper, QColor("#16305A"), 0.38);
+}
+
 TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new TileGroup(this)), m_paper(new TileGroup(this))
 {
     auto *v = new QVBoxLayout(this);
@@ -478,21 +494,37 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
     }
     v->addLayout(grid);
     // Papierfarben als Punkte auf dem freien Platz in der zweiten Reihe
-    static const QVector<QPair<QColor, const char *>> papers = {
-        {QColor(Qt::white), "Weiß"}, {QColor("#FFFBEF"), "Creme"}, {QColor("#F3F5F7"), "Hellgrau"}, {QColor("#FFF9C9"), "Hellgelb"}, {QColor("#22262E"), "Dunkel"}};
     auto *row = new QHBoxLayout;
     row->setSpacing(2);
     row->addWidget(heading(tr("Papierfarbe")), 1);
-    for (int i = 0; i < papers.size(); ++i) {
-        auto *b = new Tile(lang::t(papers[i].second), {44, 44}, [i](QPainter &p, const QRectF &r, bool) {
-            p.setPen(QPen(theme::mix(papers[i].first, colors().dim, 0.45), 1.2));
-            p.setBrush(papers[i].first);
+    for (int i = 0; i < papers().size(); ++i) {
+        auto *b = new Tile(lang::t(papers()[i].second), {44, 44}, [i](QPainter &p, const QRectF &r, bool) {
+            p.setPen(QPen(theme::mix(papers()[i].first, colors().dim, 0.45), 1.2));
+            p.setBrush(papers()[i].first);
             p.drawEllipse(r.center(), 13, 13);
         });
         b->setShowText(false);
         m_paper->add(b, i);
         row->addWidget(b);
     }
+    // Eigene Farbe: bunter Ring, in der Mitte die zuletzt gemischte
+    m_own = QColor(QSettings().value("paper/own").toString());
+    auto *own = new Tile(tr("Eigene Farbe"), {44, 44}, [this](QPainter &p, const QRectF &r, bool) {
+        QConicalGradient g(r.center(), 90);
+        for (int i = 0; i <= 6; ++i)
+            g.setColorAt(i / 6.0, QColor::fromHsv(i * 60 % 360, 170, 245));
+        p.setPen(Qt::NoPen);
+        p.setBrush(g);
+        p.drawEllipse(r.center(), 14, 14);
+        p.setBrush(m_own.isValid() ? m_own : colors().panel);
+        p.drawEllipse(r.center(), 9.5, 9.5);
+        if (!m_own.isValid())
+            theme::icon(p, "plus", r.center(), 13, colors().text);
+    });
+    own->setShowText(false);
+    own->setObjectName("paper-own");
+    m_paper->add(own, int(papers().size()));
+    row->addWidget(own);
     m_space = new ValueSlider(tr("Linienabstand"), 1, 20, " mm", 1, true);
     v->addWidget(m_space);
     v->addLayout(row);
@@ -507,8 +539,10 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
         emit changed();
     });
     connect(m_paper, &TileGroup::picked, this, [this](int i) {
-        m_t.paper = papers[i].first;
-        m_t.line = m_t.paper.lightness() < 100 ? QColor("#4A5361") : Template().line;
+        if (i >= papers().size())
+            return mixPaper();
+        m_t.paper = papers()[i].first;
+        m_t.line = lineOn(m_t.paper);
         update();
         emit changed();
     });
@@ -521,9 +555,28 @@ void TemplatePicker::setTemplate(const Template &t)
     m_kind->select(int(t.kind));
     m_space->setValue(t.effectiveSpacing() / kMm);
     m_space->setEnabled(t.kind != Template::Blank);
-    static const QVector<QRgb> papers = {qRgb(255, 255, 255), QColor("#FFFBEF").rgb(), QColor("#F3F5F7").rgb(), QColor("#FFF9C9").rgb(), QColor("#22262E").rgb()};
-    m_paper->select(int(papers.indexOf(t.paper.rgb())));
+    int paper = 0;
+    while (paper < papers().size() && papers()[paper].first.rgb() != t.paper.rgb())
+        ++paper;
+    if (paper == papers().size())
+        m_own = t.paper;
+    m_paper->select(paper);
     update();
+}
+
+void TemplatePicker::mixPaper()
+{
+    setTemplate(m_t); // bis zum Übernehmen gilt noch das alte Papier
+    pickColor(this, m_own.isValid() ? m_own : QColor("#DDEFD9"), [self = QPointer<TemplatePicker>(this)](const QColor &c) {
+        if (!self)
+            return;
+        QSettings().setValue("paper/own", c.name());
+        self->m_own = c;
+        self->m_t.paper = c;
+        self->m_t.line = lineOn(c);
+        self->setTemplate(self->m_t);
+        emit self->changed();
+    });
 }
 
 PagePanel::PagePanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("Neue Seite")), m_t(t)

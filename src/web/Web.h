@@ -6,6 +6,7 @@
 // Motiz jede Änderung auch in die Datei auf dem Gerät zurück.
 
 #include <QByteArray>
+#include <QColor>
 #include <QString>
 #include <functional>
 
@@ -21,6 +22,8 @@ void stored(const QString &path);                                        // gesp
 void download(const QString &name, const QByteArray &bytes, const char *mime);
 void show(const QByteArray &pdf);                                        // in einem neuen Tab, dort kann man drucken
 bool confirm(const QString &text);
+// Pipette des Browsers, auch außerhalb seines Fensters. false: hat er nicht. Ungültige Farbe: abgebrochen
+bool pickColor(const std::function<void(const QColor &c, bool failed)> &done);
 void ownKeyboard(bool on);                                               // dann bleibt die Tastatur des Geräts unten
 bool isFullscreen();
 void setFullscreen(bool on);

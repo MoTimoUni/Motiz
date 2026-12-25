@@ -163,6 +163,15 @@ EM_JS(void, js_download, (const char *name, const char *mime, const void *data, 
 });
 
 EM_JS(int, js_confirm, (const char *t), { return window.confirm(UTF8ToString(t)) ? 1 : 0; });
+EM_JS(int, js_pick_color, (), {
+    if (!window.EyeDropper)
+        return 0;
+    new EyeDropper().open().then(r => {
+        const n = /^#[0-9a-f]{6}$/i.test(r.sRGBHex) ? parseInt(r.sRGBHex.slice(1), 16) : -2;
+        _motiz_color(n);
+    }).catch(e => _motiz_color(e.name === 'AbortError' ? -1 : -2));
+    return 1;
+});
 // Qt meldet jedes Textfeld beim Browser an, und auf dem Tablet käme dessen Tastatur zu der von Motiz dazu
 EM_JS(void, js_own_keyboard, (int on), {
     if (Module.motizTastatur === undefined) {
@@ -197,12 +206,19 @@ EM_JS(void, js_watch, (), {
 
 static QHash<int, std::function<void(const QString &)>> g_picks;
 static web::Page g_page;
+static std::function<void(const QColor &, bool)> g_color;
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE void motiz_picked(int id, const char *path)
 {
     if (const auto f = g_picks.take(id))
         f(QString::fromUtf8(path));
+}
+// -1: abgebrochen, -2: ging nicht
+EMSCRIPTEN_KEEPALIVE void motiz_color(int rgb)
+{
+    if (const auto f = std::exchange(g_color, {}))
+        f(rgb < 0 ? QColor() : QColor(QRgb(rgb)), rgb == -2);
 }
 EMSCRIPTEN_KEEPALIVE void motiz_hidden()
 {
@@ -237,6 +253,12 @@ EMSCRIPTEN_KEEPALIVE void motiz_relinked(const char *path, int ok)
     if (g_page.linksReady)
         g_page.linksReady();
 }
+}
+
+bool web::pickColor(const std::function<void(const QColor &, bool)> &done)
+{
+    g_color = done;
+    return js_pick_color();
 }
 
 void web::pick(Kind k, const std::function<void(const QString &)> &done)

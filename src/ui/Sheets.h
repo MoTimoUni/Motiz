@@ -22,6 +22,7 @@ public:
     // Möglichst neben diesem Bereich aufgehen, etwa dem Objekt, das man gerade ändert (Koordinaten von w)
     void keepClear(const QWidget *w, const QRect &r);
     void setTitle(const QString &t);
+    void reopen();                        // nach hide(): dort weiter, wo es war
     static void closeCurrent();
     static PopupPanel *current();
     static void keyboardMoved();          // Bildschirmtastatur auf oder zu: ausweichen

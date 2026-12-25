@@ -381,6 +381,7 @@ T("Größe aufziehen. Zeilen und Spalten lassen sich später ändern.", "Drag to
 T("3 × 3 einfügen", "Insert 3 × 3")
 T("%1 × %2 einfügen", "Insert %1 × %2")
 T("Papierfarbe", "Paper color")
+T("Eigene Farbe", "Custom color")
 T("Linienabstand", "Line spacing")
 T("Hoch", "Portrait")
 T("Quer", "Landscape")
@@ -433,6 +434,8 @@ T("Mitte", "Center")
 T("In der Mitte", "Middle")
 T("Textfarbe", "Text color")
 T("Farbe mischen", "Mix a color")
+T("Pipette", "Eyedropper")
+T("Farbe antippen. Zum genauen Zielen halten und ziehen.", "Tap a color. Hold and drag to aim precisely.")
 T("Übernehmen", "Apply")
 
 // --- Einstellungen

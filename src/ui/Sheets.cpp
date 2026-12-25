@@ -4,6 +4,7 @@
 #endif
 
 #include "Canvas.h"
+#include "Eyedropper.h"
 #include "Keyboard.h"
 #include "Theme.h"
 
@@ -162,6 +163,17 @@ void PopupPanel::open()
     raise();
     show();
     theme::appear(this, m_side == 2 ? QPoint(-10, 0) : m_side == 3 ? QPoint(10, 0) : QPoint(0, above ? 10 : -10));
+    qApp->installEventFilter(this);
+}
+
+// Nach kurzem Verstecken an derselben Stelle weitermachen, ohne neu aufzuklappen
+void PopupPanel::reopen()
+{
+    if (g_open && g_open != this)
+        g_open->hide();
+    g_open = this;
+    raise();
+    show();
     qApp->installEventFilter(this);
 }
 
@@ -663,10 +675,17 @@ public:
     explicit ColorPlane(const QColor &c)
     {
         h = std::max(0.0f, c.hsvHueF());
-        s = c.hsvSaturationF();
-        v = c.valueF();
+        set(c);
         setFixedHeight(290);
         setProperty("noflick", true);
+    }
+    void set(const QColor &c)
+    {
+        if (c.hsvHueF() >= 0) // Grau hat keinen Farbton, dann bleibt der alte
+            h = c.hsvHueF();
+        s = c.hsvSaturationF();
+        v = c.valueF();
+        update();
     }
     QColor color() const { return QColor::fromHsvF(float(std::clamp(h, 0.0, 0.9999)), float(s), float(v)); }
     QRectF plane() const { return {0, 0, double(width()), 220}; }
@@ -755,7 +774,33 @@ void pickColor(QWidget *w, const QColor &start, const std::function<void(const Q
         sw->update();
     };
     s->body()->addWidget(plane);
-    s->body()->addWidget(sw);
+    auto *row = new QHBoxLayout;
+    row->setSpacing(10);
+    row->addWidget(sw, 1);
+    auto *drop = new TextButton(Sheet::tr("Pipette"), TextButton::Tonal, "pipette");
+    drop->setObjectName("color-pipette");
+    row->addWidget(drop);
+    s->body()->addLayout(row);
+    QObject::connect(drop, &QAbstractButton::clicked, s, [=] {
+        // Beides aus dem Weg, damit man an jede Farbe kommt. Danach geht es hier weiter
+        const bool panel = below && below->isVisible();
+        s->hide();
+        if (panel)
+            below->hide();
+        eyedropper::pick(s->parentWidget(), [=, s = QPointer<Sheet>(s)](const QColor &c) {
+            if (panel && below)
+                below->reopen();
+            if (!s)
+                return;
+            s->show();
+            s->raise();
+            s->setFocus();
+            if (c.isValid()) {
+                plane->set(c);
+                plane->moved();
+            }
+        });
+    });
     s->addButton(Sheet::tr("Abbrechen"), TextButton::Tonal, [s] { s->done(); });
     s->addButton(Sheet::tr("Übernehmen"), TextButton::Primary, [=] {
         const QColor c = plane->color();

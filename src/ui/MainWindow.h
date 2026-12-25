@@ -28,6 +28,7 @@ class MainWindow : public QMainWindow {
     friend class TestUiCrawl;
     friend class TestUiTouch;
     friend class TestUiSize;
+    friend class TestUiColor;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;

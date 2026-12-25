@@ -62,6 +62,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 | Handballen | wird ignoriert, solange der Stift in der Nähe ist; hat er das Papier kurz vorher verrutscht, springt es zurück |
 
 - **Neue Notiz:** auf der Startseite das Papier antippen. „Anpassen“ stellt Linienabstand, Farbe und Größe ein.
+- **Eigene Farben:** Der bunte Punkt öffnet die Farbpalette, beim Papier wie bei Stiften und Text. Die Pipette darin nimmt eine Farbe vom Bildschirm, auch aus anderen Programmen (in Firefox und Safari nur aus Motiz).
 - **Stifte:** antippen wählt aus, nochmal antippen öffnet Farbe, Stärke, Deckkraft und Stiftart: Kugelschreiber, Füller, Kalligrafie, Pinsel, Bleistift, Textmarker. Halten und ziehen sortiert sie um, „+“ legt weitere an.
 - **Werkzeugleiste:** am Griff an einen anderen Rand ziehen. Links oder rechts bleibt mehr Höhe für das Papier.
 - **Schnellkreis:** antippen klappt ihn auf und zu, ziehen verschiebt ihn. Innen liegen Aktionen, außen deine Stifte, ganz außen die Strichstärke. Lange auf ein inneres Feld drücken belegt es neu.
