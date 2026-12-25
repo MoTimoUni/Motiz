@@ -52,6 +52,7 @@ T("„%1“ auf deinem Gerät lässt sich nicht mehr ändern. Deine Notizen sind
   "“%1” on your device can no longer be changed. Your notes are saved in the browser, and you can download them.")
 T("„%1“ wurde auf deinem Gerät von einem anderen Programm geändert und bleibt so. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.",
   "“%1” was changed on your device by another app and is left as it is. Your notes are saved in the browser, and you can download them.")
+T("Ja", "Yes")
 T("Auf dem Gerät weiter mitschreiben", "Keep updating the file on this device")
 T("Auch die Datei „%1“ auf deinem Gerät wieder mitschreiben?", "Update the file “%1” on your device again too?")
 T("„%1“ endgültig aus diesem Browser löschen?", "Permanently delete “%1” from this browser?")
