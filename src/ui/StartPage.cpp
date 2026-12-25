@@ -141,6 +141,8 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
             fill();
         });
     });
+    m_grid = new FileGrid(true);
+    bar->addWidget(m_view = m_grid->viewButton());
     bar->addWidget(m_newFolder);
     m_filter = new QLineEdit;
     m_filter->setObjectName("search-files");
@@ -156,7 +158,6 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     connect(&m_delay, &QTimer::timeout, this, &StartPage::startSearch);
     v->addLayout(bar);
 
-    m_grid = new FileGrid(true);
     v->addWidget(m_grid, 1);
     m_empty = dimLabel({});
     m_empty->setAlignment(Qt::AlignCenter);
@@ -228,16 +229,19 @@ QString StartPage::targetFolder() const
 {
     if (m_tab == 0 || m_dir[m_tab].isEmpty())
         return paths::library();
-    // Nur bis zur obersten Ebene von pCloud geblättert heißt: kein Ordner gewählt. Dort soll nichts lose herumliegen.
-    if (const QString drive = findPCloudDrive(); m_tab == 2 && !drive.isEmpty() && QDir::cleanPath(m_dir[2]) == QDir::cleanPath(drive)) {
-        if (SyncConfig::load().mode != SyncConfig::Off)
-            return paths::library(); // der Abgleich bringt sie an den richtigen Ort
-        const QString d = SyncConfig::folderFor({}, drive);
-        return QDir().mkpath(d) ? d : paths::library();
-    }
+    // In pCloud keinen Unterordner geöffnet heißt: kein Ordner gewählt. Dann gilt der Ordner, den der Benutzer für seine
+    // Notizen bestimmt hat; ist der Abgleich an, kommen sie von dort auch nach pCloud.
+    if (m_tab == 2 && topOfCloud())
+        return paths::library();
     // Gelöschter oder schreibgeschützter Ordner: dort ließe sich die Notiz nie speichern
     const QFileInfo dir(m_dir[m_tab]);
     return dir.isDir() && dir.isWritable() ? m_dir[m_tab] : paths::library();
+}
+
+bool StartPage::topOfCloud() const
+{
+    const QString dir = QDir::cleanPath(m_dir[2]);
+    return dir == QDir::cleanPath(findPCloudDrive()) || dir == QDir::cleanPath(SyncConfig::load().folder);
 }
 
 void StartPage::setKeyboard(int h)
@@ -303,8 +307,8 @@ void StartPage::reveal(const QString &path)
 
 void StartPage::refresh()
 {
-    if (m_dir[1].isEmpty() || !QFileInfo(m_dir[1]).isDir())
-        m_dir[1] = paths::library();
+    if (const QString lib = paths::library(); m_dir[1] != lib && (!sys::under(m_dir[1], lib) || !QFileInfo(m_dir[1]).isDir()))
+        m_dir[1] = lib; // auch, wenn gerade ein anderer Notizordner eingestellt wurde
     const SyncConfig s = SyncConfig::load();
     if (m_dir[2].isEmpty() || !QFileInfo(m_dir[2]).isDir())
         m_dir[2] = s.mode == SyncConfig::Folder && QFileInfo(s.folder).isDir() ? s.folder : findPCloudDrive();
@@ -340,7 +344,7 @@ void StartPage::fill()
     m_find->setVisible(find);
     m_clear->setVisible(find);
     if (find) {
-        for (QWidget *w : std::initializer_list<QWidget *>{m_up, m_newFolder, m_grid, m_empty})
+        for (QWidget *w : std::initializer_list<QWidget *>{m_up, m_view, m_newFolder, m_grid, m_empty})
             w->hide();
         m_title->setText(tr("Suche"));
         setKeyboard(Keyboard::height()); // sie war schon vor dem ersten Buchstaben da
@@ -364,6 +368,8 @@ void StartPage::fill()
     m_up->setVisible(!root);
     m_newFolder->setVisible(m_tab != 0 && !dir.isEmpty());
     m_title->setText(!root ? QFileInfo(dir).fileName() : m_tab == 0 ? tr("Zuletzt benutzt") : m_tab == 1 ? tr("Meine Notizen") : tr("pCloud"));
+    m_view->show();
+    m_grid->setList(FileGrid::wantsList()); // vielleicht gerade in der Dateiauswahl umgestellt
     m_grid->setFiles(files);
     m_grid->setVisible(!files.isEmpty());
     m_empty->setVisible(files.isEmpty());

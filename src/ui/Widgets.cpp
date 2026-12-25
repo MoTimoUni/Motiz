@@ -1,5 +1,6 @@
 #include "Widgets.h"
 
+#include "Keyboard.h"
 #include "Sheets.h"
 #include "Theme.h"
 
@@ -759,8 +760,110 @@ void SwitchRow::paintEvent(QPaintEvent *)
 
 // ================================================================ Schieberegler
 
+namespace {
+// Feld zum Eintippen über einer angezeigten Zahl. Enter, Tippen daneben oder Schließen übernimmt, Escape verwirft
+class NumberEdit : public QLineEdit {
+public:
+    NumberEdit(QWidget *host, const QRect &r, const QString &text, const std::function<void(double)> &f)
+        : QLineEdit(text, host), m_f(f), m_before(QApplication::focusWidget())
+    {
+        setObjectName("number");
+        setProperty("noflick", true);
+        setInputMethodHints(Qt::ImhFormattedNumbersOnly);
+        static const QRegularExpression number("[0-9]{0,5}([.,][0-9]{0,2})?");
+        setValidator(new QRegularExpressionValidator(number, this));
+        setAlignment(Qt::AlignCenter);
+        setContextMenuPolicy(Qt::NoContextMenu);
+        setStyleSheet(QStringLiteral("QLineEdit{min-height:0;padding:0;border:2px solid %1;border-radius:10px;background:%2;font-size:15px;font-weight:650;}")
+                          .arg(colors().accent.name(), colors().panel.name()));
+        setGeometry(r);
+        show();
+        selectAll();
+        setFocus(Qt::OtherFocusReason);
+        qApp->installEventFilter(this);
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        const int k = e->key();
+        if (k != Qt::Key_Return && k != Qt::Key_Enter && k != Qt::Key_Escape)
+            return QLineEdit::keyPressEvent(e);
+        e->accept();
+        if (k != Qt::Key_Escape)
+            take();
+        close();
+    }
+    bool event(QEvent *e) override
+    {
+        // Sonst gehört Esc dem Fenster und schlösse mehr als dieses Feld
+        if (e->type() == QEvent::ShortcutOverride)
+            if (const int k = static_cast<QKeyEvent *>(e)->key(); k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Escape) {
+                e->accept();
+                return true;
+            }
+        return QLineEdit::event(e);
+    }
+    void focusOutEvent(QFocusEvent *e) override
+    {
+        QLineEdit::focusOutEvent(e);
+        if (e->reason() == Qt::ActiveWindowFocusReason || e->reason() == Qt::PopupFocusReason)
+            return;
+        take();
+        close();
+    }
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        const QEvent::Type t = e->type();
+        if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick || t == QEvent::TouchBegin || t == QEvent::TabletPress) {
+            if (!o->isWidgetType() || o == this)
+                return false;
+            for (auto *w = static_cast<QWidget *>(o); w; w = w->parentWidget())
+                if (w == Keyboard::widget())
+                    return false;
+            // Sofort übernehmen, damit der getroffene Knopf schon mit der neuen Zahl arbeitet. Das Feld selbst
+            // geht erst nach dem Loslassen: Klappt die Tastatur weg, rückt sonst alles unter dem Finger fort
+            take();
+            m_leaving = true;
+        } else if (m_leaving && (t == QEvent::MouseButtonRelease || t == QEvent::TouchEnd || t == QEvent::TabletRelease)) {
+            m_leaving = false;
+            QTimer::singleShot(60, this, [this] { close(); });
+        }
+        return false;
+    }
+
+private:
+    void take()
+    {
+        if (std::exchange(m_taken, true))
+            return;
+        bool ok;
+        if (const double v = text().replace(',', '.').toDouble(&ok); ok)
+            m_f(v);
+    }
+    void close()
+    {
+        if (std::exchange(m_closed, true))
+            return;
+        m_taken = true;
+        qApp->removeEventFilter(this);
+        if (hasFocus()) {
+            if (m_before && m_before->isVisible())
+                m_before->setFocus();
+            else
+                clearFocus();
+        }
+        hide();
+        deleteLater();
+    }
+    std::function<void(double)> m_f;
+    QPointer<QWidget> m_before;
+    bool m_taken = false, m_closed = false, m_leaving = false;
+};
+} // namespace
+
 ValueSlider::ValueSlider(const QString &label, double min, double max, const QString &suffix, int dec, bool exp, QWidget *parent)
-    : QWidget(parent), m_label(label), m_suffix(suffix), m_min(min), m_max(max), m_dec(dec), m_exp(exp)
+    : QWidget(parent), m_label(label), m_suffix(suffix), m_min(min), m_max(max), m_lo(min), m_hi(max), m_dec(dec), m_exp(exp)
 {
     setProperty("noflick", true);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -771,24 +874,30 @@ double ValueSlider::frac() const
 {
     if (m_max <= m_min)
         return 0;
-    return m_exp ? std::log(m_v / m_min) / std::log(m_max / m_min) : (m_v - m_min) / (m_max - m_min);
+    return std::clamp(m_exp ? std::log(m_v / m_min) / std::log(m_max / m_min) : (m_v - m_min) / (m_max - m_min), 0.0, 1.0);
 }
 
 void ValueSlider::setValue(double v)
 {
-    m_v = std::clamp(v, m_min, m_max);
+    m_v = std::clamp(v, m_lo, m_hi);
     update();
 }
 
 void ValueSlider::setRange(double min, double max)
 {
-    m_min = min;
-    m_max = max;
+    m_min = m_lo = min;
+    m_max = m_hi = max;
     setValue(m_v);
 }
 
 QRectF ValueSlider::groove() const { return {14, 45, width() - 28.0, 0}; }
 QPointF ValueSlider::knob() const { return {groove().left() + groove().width() * frac(), groove().top()}; }
+
+QRect ValueSlider::valueRect() const
+{
+    const int w = QFontMetrics(theme::font(13, 600)).horizontalAdvance(QLocale().toString(m_v, 'f', m_dec) + m_suffix) + 20;
+    return {width() - w, 0, w, 26};
+}
 
 void ValueSlider::setFrac(double t)
 {
@@ -812,9 +921,13 @@ void ValueSlider::paintEvent(QPaintEvent *)
         p.setOpacity(0.35);
     p.setFont(theme::font(13, 600));
     p.setPen(c.dim);
-    p.drawText(QRect(0, 0, width(), 24), Qt::AlignLeft | Qt::AlignVCenter, m_label);
+    const QRect v = valueRect();
+    p.drawText(QRect(0, 0, width(), 26), Qt::AlignLeft | Qt::AlignVCenter, m_label);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c.field);
+    p.drawRoundedRect(v, 9, 9);
     p.setPen(c.text);
-    p.drawText(QRect(0, 0, width(), 24), Qt::AlignRight | Qt::AlignVCenter, QLocale().toString(m_v, 'f', m_dec) + m_suffix);
+    p.drawText(v, Qt::AlignCenter, QLocale().toString(m_v, 'f', m_dec) + m_suffix);
     const QRectF g = groove();
     const QPointF k = knob();
     p.setPen(Qt::NoPen);
@@ -861,7 +974,10 @@ void ValueSlider::paintEvent(QPaintEvent *)
 
 void ValueSlider::mousePressEvent(QMouseEvent *e)
 {
-    if (e->button() != Qt::LeftButton || e->position().y() < 22)
+    if (e->button() != Qt::LeftButton)
+        return;
+    m_onValue = valueRect().adjusted(-12, -6, 6, 3).contains(e->position().toPoint());
+    if (m_onValue || e->position().y() < 26)
         return;
     m_down = true;
     emit started();
@@ -875,8 +991,24 @@ void ValueSlider::mouseMoveEvent(QMouseEvent *e)
         setFrac((e->position().x() - groove().left()) / groove().width());
 }
 
-void ValueSlider::mouseReleaseEvent(QMouseEvent *)
+void ValueSlider::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (std::exchange(m_onValue, false) && valueRect().adjusted(-12, -6, 6, 3).contains(e->position().toPoint())) {
+        QRect r(0, 0, std::max(76, valueRect().width()), 30);
+        r.moveRight(width() - 1);
+        new NumberEdit(this, r, QLocale().toString(m_v, 'f', m_dec), [this](double v) {
+            const double k = std::pow(10, m_dec);
+            v = std::clamp(std::round(v * k) / k, m_lo, m_hi);
+            if (std::abs(v - m_v) < 1e-9)
+                return;
+            emit started();
+            m_v = v;
+            update();
+            emit changed(v);
+            emit finished();
+        });
+        return;
+    }
     if (!m_down)
         return;
     m_down = false;
@@ -895,13 +1027,35 @@ Stepper::Stepper(const QString &label, int min, int max, int value, const QStrin
         b->setAutoRepeat(true);
         b->setAutoRepeatDelay(350);
         b->setAutoRepeatInterval(60);
-        connect(b, &QAbstractButton::clicked, this, [this, up = b == m_plus] {
-            const int old = m_v;
-            setValue(m_v + (up ? m_step : -m_step));
-            if (m_v != old)
-                emit changed(m_v);
-        });
+        connect(b, &QAbstractButton::clicked, this, [this, up = b == m_plus] { this->step(m_v + (up ? m_step : -m_step)); });
     }
+}
+
+void Stepper::step(int v)
+{
+    const int old = m_v;
+    setValue(v);
+    if (m_v != old)
+        emit changed(m_v);
+}
+
+int Stepper::labelWidth() const { return m_label.isEmpty() ? 0 : QFontMetrics(theme::font(13, 550)).horizontalAdvance(m_label) + 10; }
+
+QRect Stepper::valueRect() const
+{
+    const int free = width() - 2 * 48 - 6, la = labelWidth();
+    if (!la)
+        return {51, 6, free, 36};
+    const int w = std::min(free - la, std::max(64, QFontMetrics(theme::font(16, 650)).horizontalAdvance(QString::number(m_v) + m_suffix) + 28));
+    return {51 + (free - la - w) / 2 + la, 6, w, 36};
+}
+
+void Stepper::mousePressEvent(QMouseEvent *e) { m_onValue = e->button() == Qt::LeftButton && valueRect().adjusted(-labelWidth(), -6, 0, 6).contains(e->position().toPoint()); }
+
+void Stepper::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (std::exchange(m_onValue, false) && valueRect().adjusted(-labelWidth(), -6, 0, 6).contains(e->position().toPoint()))
+        new NumberEdit(this, valueRect(), QString::number(m_v), [this](double v) { step(qRound(v)); });
 }
 
 void Stepper::setValue(int v)
@@ -925,17 +1079,15 @@ void Stepper::paintEvent(QPaintEvent *)
     p.setPen(Qt::NoPen);
     p.setBrush(colors().field);
     p.drawRoundedRect(QRectF(rect()), 14, 14);
-    const QRect r = rect().adjusted(48, 0, -48, 0);
-    const QString v = QString::number(m_v) + m_suffix;
-    const QFontMetrics a(theme::font(13, 550)), b(theme::font(16, 650));
-    const int la = m_label.isEmpty() ? 0 : a.horizontalAdvance(m_label) + 8;
-    int x = r.x() + (r.width() - la - b.horizontalAdvance(v)) / 2;
+    const QRect r = valueRect();
+    p.setBrush(colors().panel);
+    p.drawRoundedRect(r, 10, 10);
     p.setFont(theme::font(13, 550));
     p.setPen(colors().dim);
-    p.drawText(QRect(x, 0, la, 48), Qt::AlignLeft | Qt::AlignVCenter, m_label);
+    p.drawText(QRect(r.x() - labelWidth(), 0, labelWidth(), 48), Qt::AlignLeft | Qt::AlignVCenter, m_label);
     p.setFont(theme::font(16, 650));
     p.setPen(colors().text);
-    p.drawText(QRect(x + la, 0, r.width(), 48), Qt::AlignLeft | Qt::AlignVCenter, v);
+    p.drawText(r, Qt::AlignCenter, QString::number(m_v) + m_suffix);
 }
 
 // ================================================================ Farben

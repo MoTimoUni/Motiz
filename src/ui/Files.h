@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QListView>
 #include <QPixmap>
+#include <QPointer>
 #include <QThreadPool>
 
 class PdfSource;
@@ -38,6 +39,11 @@ public:
     QRect cardRect(int row) const;        // in Koordinaten dieses Widgets
     QRect menuRect(int row) const;
     QString path(int row) const;
+    // Zeilen statt Karten. Gilt für alle Dateilisten und bleibt gemerkt
+    void setList(bool on);
+    bool isList() const { return m_list; }
+    static bool wantsList();
+    IconButton *viewButton();             // schaltet zwischen beiden um
 signals:
     void picked(const QString &path, bool dir);
     void menuRequested(const QString &path, const QRect &part);
@@ -46,8 +52,10 @@ protected:
     void contextMenuEvent(QContextMenuEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
 private:
-    bool m_menu;
+    void fit();
+    bool m_menu, m_list = wantsList();
     QStandardItemModel *m_model;
+    QPointer<IconButton> m_button;
 };
 
 // Übliche Orte

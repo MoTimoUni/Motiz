@@ -76,6 +76,7 @@ static QString styleSheet()
     const Colors &c = g_c;
     QString s = QStringLiteral(R"(
 QWidget { color: %text; }
+QLabel, QLineEdit { font-family: "Inter", "Noto Sans", "Segoe UI"; } /* KDE setzt für Beschriftungen sonst seine Systemschrift ein */
 QMainWindow, QDialog { background: %canvas; }
 QToolTip { background: %text; color: %panel; border: none; padding: 6px 10px; }
 QLabel#heading { font-size: 13px; font-weight: 600; color: %dim; }

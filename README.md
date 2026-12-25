@@ -68,7 +68,10 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **Folien mit Platz zum Mitschreiben:** Beim Einfügen von PDF-Seiten unten „2, 3 oder 4 pro Blatt“ wählen. Zwei Folien stehen groß untereinander mit Zeilen darunter, drei oder vier links mit Platz daneben. Das Papier ist das deiner Notiz.
 - **Seitenbreite:** macht ein ausgewähltes Bild oder einen PDF-Ausschnitt so breit wie die Seite.
 - **Zuschneiden:** Bild oder PDF-Ausschnitt antippen, „Zuschneiden“, dann die Ränder ziehen. Der Rest wird nur ausgeblendet: „Ganzes Bild“ holt ihn zurück, und er bleibt in der gespeicherten PDF enthalten.
-- **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle.
+- **Notizplatz:** verbreitert die Seite, das Skript bleibt gleich groß. Das geht für eine Seite oder für alle. Mit „Selbst ziehen“ bekommt die Seite einen Griff: ziehen, bis der Platz reicht, am Fensterrand einfach festhalten, dann „Fertig“.
+- **Zahlen eintippen:** Eine Zahl antippen, etwa bei „Eigene Größe“, Anzahl oder Stärke, und die neue schreiben. Das geht mit der Tastatur und mit der auf dem Bildschirm.
+- **Seite löschen:** lange auf das Papier drücken (oder Rechtsklick), „Seite löschen“. Oder in der Seitenleiste unten „Löschen“. „Rückgängig“ holt sie zurück.
+- **Dateien als Liste:** Der Knopf neben „Neuer Ordner“ wechselt zwischen Kacheln und Liste, auch in der Dateiauswahl.
 - **Verschieben:** „Auswahl“ wählen, umkreisen oder antippen, dann ziehen. Das geht auch auf eine andere Seite.
 - **Saubere Formen:** Form zeichnen und den Stift am Ende kurz stillhalten.
 - **In Formen schreiben:** Form zeichnen und auf der Tastatur lostippen. Oder doppelt auf die Form klicken, oder mit dem Textwerkzeug hineintippen. An den Griffen einer frisch gezeichneten Form änderst du gleich ihre Größe, daneben gezogen entsteht die nächste. Der Text sitzt mittig und wandert mit. Reicht der Platz nicht, wird die Schrift kleiner; ziehst du die Form größer, wächst sie wieder bis zur eingestellten Größe.
@@ -102,7 +105,7 @@ Neue Texte kommen in `src/core/English.inc`, `test_language` meldet fehlende.
 
 - Gespeichert wird automatisch in die geöffnete PDF selbst, wenige Sekunden nach dem letzten Strich und sofort beim Wechsel in ein anderes Programm (auch Text in einem noch offenen Feld).
 - Vor der ersten Änderung an einer fremden PDF landet das Original im Unterordner `Originale`.
-- Eigene Notizen liegen in `~/Motiz` (in den Einstellungen änderbar).
+- Bei der ersten neuen Notiz fragt Motiz, wohin deine Notizen sollen: auf dieses Gerät (`~/Motiz`), zusätzlich in deine pCloud oder in einen anderen Ordner. Ändern geht unter Einstellungen → Ablage. Hast du auf der Startseite gerade einen Unterordner offen, landet die neue Notiz dort.
 - Klappt das Speichern nicht, zeigt das Programm das an und legt eine Sicherung ab.
 
 ## Neue Versionen

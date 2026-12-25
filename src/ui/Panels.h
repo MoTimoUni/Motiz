@@ -105,8 +105,12 @@ class ExtendPanel : public PopupPanel {
 public:
     enum Scope { ThisPage, FromHere, AllPages };
     explicit ExtendPanel(QWidget *window);
+    void setSize(double percent);
 signals:
     // side: 0 rechts, 1 links, 2 unten, 3 oben; fraction relativ zur Seitengröße
     void apply(int side, double fraction, const Template &t, int scope);
+    void stretch(int side, const Template &t, int scope); // Größe selbst ziehen
     void removeAll(int scope);
+private:
+    ValueSlider *m_size;
 };

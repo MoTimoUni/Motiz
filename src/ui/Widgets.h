@@ -206,6 +206,8 @@ public:
     void setValue(double v);
     void setRange(double min, double max);
     void setLabel(const QString &t) { m_label = t; update(); }
+    void setTyped(double min, double max) { m_lo = min; m_hi = max; } // eingetippt darf es mehr sein, als der Regler zeigt
+    QRect valueRect() const;              // die Zahl, antippen zum Eintippen
     void setTrack(Track t, const QColor &c = {}) { m_track = t; m_col = c; update(); }
     double value() const { return m_v; }
     QSize sizeHint() const override { return {260, 66}; }
@@ -225,29 +227,35 @@ private:
     void setFrac(double t);
     QRectF groove() const;
     QString m_label, m_suffix;
-    double m_min, m_max, m_v = 0;
+    double m_min, m_max, m_lo, m_hi, m_v = 0;
     int m_dec;
-    bool m_exp, m_down = false;
+    bool m_exp, m_down = false, m_onValue = false;
     Track m_track = Plain;
     QColor m_col;
 };
 
-// Zahl mit − und +, Halten zählt weiter
+// Zahl mit − und +, Halten zählt weiter. Antippen der Zahl: eintippen
 class Stepper : public QWidget {
     Q_OBJECT
 public:
     Stepper(const QString &label, int min, int max, int value, const QString &suffix = {}, int step = 1, QWidget *parent = nullptr);
     int value() const { return m_v; }
     void setValue(int v);
+    QRect valueRect() const;
     QSize sizeHint() const override { return {200, 48}; }
 signals:
     void changed(int v);
 protected:
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
 private:
+    void step(int v);
+    int labelWidth() const;
     QString m_label, m_suffix;
     int m_min, m_max, m_v, m_step;
+    bool m_onValue = false;
     IconButton *m_minus, *m_plus;
 };
 

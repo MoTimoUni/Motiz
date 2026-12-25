@@ -511,6 +511,8 @@ QString findPCloudDrive()
     for (const QString &p : {home + "/pCloudDrive", home + "/pcloud", home + "/pCloud Drive"})
         if (QFileInfo(p).isDir())
             return p;
+    if (sys::apart())
+        return {}; // Tests haben im echten pCloud nichts zu suchen
 #ifdef Q_OS_WIN
     // Das pCloud-Programm hängt ein eigenes Laufwerk ein, meist P:. Netzlaufwerke nicht anfassen: Ist eines gerade
     // nicht erreichbar, hinge die Oberfläche.

@@ -1,5 +1,6 @@
 // Stift und Finger so, wie sie vom System kommen: über das Fenster, nicht direkt an die Zeichenfläche.
 #include "uihelpers.h"
+#include "ui/Stretcher.h"
 
 #include <qpa/qwindowsysteminterface.h>
 #include <qpa/qwindowsysteminterface_p.h>
@@ -146,6 +147,37 @@ private slots:
         line(u, {60, 300}, {160, 360});
         QVERIFY(u.items() > before);
         QCOMPARE(u.last()->type, ItemType::Shape);
+    }
+    void penPullsSpaceAndTypes()
+    {
+        Ui u;
+        u.note();
+        auto *s = u.w->findChild<Stretcher *>();
+        emit u.w->findChild<ExtendPanel *>()->stretch(0, Template{Template::Dots}, ExtendPanel::ThisPage);
+        QVERIFY(s->active());
+        QTest::qWait(320);
+        const QPointF a = s->mapTo(u.w.get(), s->grip()), b = a + QPointF(110, 0);
+        sys(u, a, Qt::NoButton, 0);
+        for (int i = 0; i <= 20; ++i)
+            sys(u, a + (b - a) * i / 20, Qt::LeftButton, 0.5);
+        const double pulled = s->fraction();
+        sys(u, b, Qt::NoButton, 0);
+        QVERIFY(pulled > 0.05);
+        QVERIFY(u.d()->page(0).ext.r > 20);
+        QCOMPARE(u.items(), 0); // nichts gemalt
+        tap(u, btn(u, "stretch-done"));
+        QVERIFY(!s->active());
+        // Zahl mit dem Stift antippen
+        auto *panel = u.w->findChild<PenPanel *>();
+        panel->edit(0);
+        panel->popup(btn(u, "btn-undo"));
+        QTest::qWait(250);
+        auto *w = panel->findChild<ValueSlider *>("pen-width");
+        tap(u, w, w->valueRect().center());
+        QTRY_VERIFY(btn(u, "number"));
+        QTest::keyClicks(btn(u, "number"), "7");
+        QTest::keyClick(btn(u, "number"), Qt::Key_Return);
+        QCOMPARE(w->value(), 7.0);
     }
     void penScrollsLists()
     {

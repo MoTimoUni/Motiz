@@ -152,7 +152,7 @@ void Canvas::relayout()
         w = std::max(w, rw);
     }
     w += 2 * kMargin;
-    double y = kMargin;
+    double y = kMargin + m_room.top();
     for (int i = 0; i < sizes.size(); i += m_cols) {
         double rw = 0, rh = 0;
         const int e = std::min<int>(i + m_cols, sizes.size());
@@ -160,15 +160,54 @@ void Canvas::relayout()
             rw += sizes[k].width() + (k > i ? kGap : 0);
             rh = std::max(rh, sizes[k].height());
         }
-        double x = (w - rw) / 2;
+        double x = m_room.left() + (w - rw) / 2;
         for (int k = i; k < e; ++k) {
             m_rects << QRectF(QPointF(x, y), sizes[k]);
             x += sizes[k].width() + kGap;
         }
         y += rh + kGap;
     }
-    m_addRect = QRectF(w / 2 - 100, y + 6, 200, 40);
-    m_docSize = QSizeF(w, y + kAddArea);
+    m_addRect = QRectF(m_room.left() + w / 2 - 100, y + 6, 200, 40);
+    m_docSize = QSizeF(w + m_room.left() + m_room.right(), y + kAddArea + m_room.bottom());
+}
+
+void Canvas::setRoom(const QMarginsF &m)
+{
+    if (m == m_room)
+        return;
+    if (m_glide)
+        m_glide->stop();
+    const QPointF before = m_rects.isEmpty() ? QPointF() : m_rects.first().topLeft();
+    m_room = m;
+    relayout();
+    if (!m_rects.isEmpty()) // das Papier bleibt, wo es ist
+        m_off += (m_rects.first().topLeft() - before) * m_scale;
+    clampOffset();
+    requestTiles();
+    update();
+    emit viewChanged();
+}
+
+void Canvas::showAt(int page, const QPointF &pt, const QPointF &pos, double scale, bool smooth)
+{
+    if (!m_doc || page < 0 || page >= m_rects.size())
+        return;
+    m_fling.stop();
+    if (m_glide)
+        m_glide->stop();
+    const auto go = [&] {
+        m_scale = std::clamp(scale, kMinScale, kMaxScale) * dpr();
+        m_off = (m_rects[page].topLeft() - m_doc->page(page).rect().topLeft() + pt) * m_scale - pos * dpr();
+        m_fit = false;
+        clampOffset();
+    };
+    smooth ? glide(go) : go();
+    clearLive();
+    m_settle.start(110);
+    updateCurrentPage();
+    requestTiles();
+    update();
+    emit viewChanged();
 }
 
 void Canvas::clampOffset()

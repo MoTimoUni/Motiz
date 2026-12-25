@@ -120,6 +120,7 @@ PenPanel::PenPanel(ToolState *t, QWidget *window) : PopupPanel(window), m_t(t), 
     m_color = new ColorGrid;
     m_box->addWidget(m_color);
     m_width = new ValueSlider(tr("Stärke"), 0.3, 40, " pt", 1, true);
+    m_width->setObjectName("pen-width");
     m_width->setTrack(ValueSlider::Wedge);
     m_opacity = new ValueSlider(tr("Deckkraft"), 5, 100, tr(" %"), 0, false);
     m_nib = new ValueSlider(tr("Federwinkel"), 0, 180, "°", 0, false);
@@ -543,7 +544,9 @@ PagePanel::PagePanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("Neu
     cl->setContentsMargins(0, 0, 0, 0);
     cl->setSpacing(8);
     m_cw = new Stepper({}, 20, 3000, qRound(t->newPage.customMm.width()), " mm", 5);
+    m_cw->setObjectName("page-width");
     m_ch = new Stepper({}, 20, 3000, qRound(t->newPage.customMm.height()), " mm", 5);
+    m_ch->setObjectName("page-height");
     cl->addWidget(m_cw);
     cl->addWidget(m_ch);
     m_box->addWidget(m_custom);
@@ -571,6 +574,7 @@ PagePanel::PagePanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("Neu
     }
     m_box->addWidget(m_places);
     m_create = new TextButton(tr("Notiz anlegen"), TextButton::Primary);
+    m_create->setObjectName("page-create");
     connect(m_create, &QAbstractButton::clicked, this, [=] { emitAdd(End); });
     m_box->addWidget(m_create);
 
@@ -633,9 +637,17 @@ ExtendPanel::ExtendPanel(QWidget *window) : PopupPanel(window, tr("Notizplatz ne
     QSettings s;
     auto *side = new Segments({tr("Rechts"), tr("Links"), tr("Unten"), tr("Oben")}, s.value("extend/side", 0).toInt() & 3);
     m_box->addWidget(side);
-    auto *w = new ValueSlider(tr("Größe im Verhältnis zur Seite"), 20, 200, tr(" %"), 0, false);
-    w->setValue(s.value("extend/size", 100).toDouble());
-    m_box->addWidget(w);
+    m_size = new ValueSlider({}, 20, 200, tr(" %"), 0, false);
+    m_size->setObjectName("extend-size");
+    m_size->setTyped(1, 400);
+    m_size->setValue(s.value("extend/size", 100).toDouble());
+    m_box->addWidget(m_size);
+    const auto name = [this](int side) { m_size->setLabel(side < 2 ? tr("Breite (100 % = so breit wie die Seite)") : tr("Höhe (100 % = so hoch wie die Seite)")); };
+    name(side->value());
+    connect(side, &Segments::changed, this, name);
+    auto *pull = new TextButton(tr("Selbst ziehen"), TextButton::Tonal, "move");
+    pull->setObjectName("extend-pull");
+    m_box->addWidget(pull);
     auto *tpl = new TemplatePicker;
     tpl->setTemplate(Template::fromJson(s.value("extend/template", Template{Template::Grid}.toJson()).toByteArray()));
     m_box->addWidget(tpl);
@@ -647,17 +659,30 @@ ExtendPanel::ExtendPanel(QWidget *window) : PopupPanel(window, tr("Notizplatz ne
     row->addWidget(rem, 1);
     row->addWidget(ok, 2);
     m_box->addLayout(row);
-    connect(ok, &QAbstractButton::clicked, this, [=, this] {
+    const auto keep = [=, this] {
         QSettings q;
         q.setValue("extend/side", side->value());
-        q.setValue("extend/size", w->value());
+        q.setValue("extend/size", m_size->value());
         q.setValue("extend/template", tpl->value().toJson());
         q.setValue("extend/scope", scope->value());
         hide();
-        emit apply(side->value(), w->value() / 100, tpl->value(), scope->value());
+    };
+    connect(ok, &QAbstractButton::clicked, this, [=, this] {
+        keep();
+        emit apply(side->value(), m_size->value() / 100, tpl->value(), scope->value());
+    });
+    connect(pull, &QAbstractButton::clicked, this, [=, this] {
+        keep();
+        emit stretch(side->value(), tpl->value(), scope->value());
     });
     connect(rem, &QAbstractButton::clicked, this, [=, this] {
         hide();
         emit removeAll(scope->value());
     });
+}
+
+void ExtendPanel::setSize(double percent)
+{
+    m_size->setValue(percent);
+    QSettings().setValue("extend/size", m_size->value());
 }

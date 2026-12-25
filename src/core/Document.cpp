@@ -27,7 +27,13 @@ QString library()
     return d;
 }
 
-void setLibrary(const QString &dir) { QSettings().setValue("library", dir); }
+void setLibrary(const QString &dir)
+{
+    QSettings().setValue("library", dir);
+    QSettings().setValue("libraryChosen", true);
+}
+
+bool libraryChosen() { return QSettings().value("libraryChosen", false).toBool(); }
 
 QString recovery()
 {

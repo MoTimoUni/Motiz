@@ -3,6 +3,7 @@
 
 #include "helpers.h"
 #include "core/Platform.h"
+#include "ui/Files.h"
 #include "ui/Frame.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
@@ -17,6 +18,10 @@ struct Ui {
         QSettings().clear();
         QSettings().setValue("wheel/visible", wheel);
         paths::setLibrary(dir.path() + "/Notizen");
+        // Die Tests tippen auch wahllos herum: Sie dürfen nur Ordner sehen, die es allein für sie gibt
+        for (const Place &p : places())
+            if (!sys::under(p.path, sys::home()) && !sys::under(p.path, dir.path()) && p.path != sys::home())
+                qFatal("Echter Ordner im Test erreichbar: %s", qPrintable(p.path));
         w = std::make_unique<MainWindow>();
         w->resize(size);
         w->show();

@@ -14,6 +14,7 @@ struct WriteOptions;
 namespace paths {
 QString library();                          // eigener Notizordner (Standard ~/Motiz)
 void setLibrary(const QString &dir);
+bool libraryChosen();                       // hat der Benutzer schon gesagt, wohin seine Notizen sollen?
 QString recovery();                         // Sicherungen, wenn das Speichern scheitert
 QString freeName(const QString &wanted);    // hängt " 2", " 3" ... an, falls belegt
 bool writeAtomically(const QString &path, const QByteArray &data, QString *error);

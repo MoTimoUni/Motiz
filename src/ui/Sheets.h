@@ -24,6 +24,7 @@ public:
     void setTitle(const QString &t);
     static void closeCurrent();
     static PopupPanel *current();
+    static void keyboardMoved();          // Bildschirmtastatur auf oder zu: ausweichen
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
@@ -79,6 +80,8 @@ public:
 
     static void ask(QWidget *w, const QString &title, const QString &label, const QString &value, const QString &ok,
                     const std::function<void(const QString &)> &f, bool password = false);
+    // Auswahl aus großen Zeilen mit Erklärung darunter; Antippen schließt und führt aus
+    static Sheet *choose(QWidget *w, const QString &title, const QString &text, const QVector<MenuItem> &items);
     // Rückfrage, wartet auf die Antwort
     static bool confirm(QWidget *w, const QString &title, const QString &text, const QString &ok, bool danger = false);
 

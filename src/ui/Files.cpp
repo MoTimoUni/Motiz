@@ -111,15 +111,74 @@ QString friendlyTime(const QDateTime &t)
 }
 
 namespace {
-QRect moreRect(const QRect &cell) { return QRect(cell.right() - 53, cell.bottom() - 57, 48, 48); }
+QRect moreRect(const QRect &cell, bool list)
+{
+    return list ? QRect(cell.right() - 58, cell.center().y() - 23, 48, 48) : QRect(cell.right() - 53, cell.bottom() - 57, 48, 48);
+}
+constexpr int kRow = 64; // hoch genug für den Finger
 
 class CardDelegate : public QStyledItemDelegate {
 public:
     bool menu;
     CardDelegate(bool m, QObject *p) : QStyledItemDelegate(p), menu(m) {}
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return static_cast<QListView *>(parent())->gridSize(); }
+    void paintRow(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const
+    {
+        const theme::Colors &c = colors();
+        const QRectF r = QRectF(o.rect).adjusted(8, 3, -8, -3);
+        const bool dir = i.data(DirRole).toBool();
+        const QString path = i.data(PathRole).toString();
+        p->save();
+        p->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        p->setPen(Qt::NoPen);
+        p->setBrush(c.panel);
+        p->drawRoundedRect(r, 13, 13);
+        const QRectF t(r.x() + 9, r.y() + 7, 44, r.height() - 14);
+        QPainterPath clip;
+        clip.addRoundedRect(t, 8, 8);
+        p->fillPath(clip, dir ? c.soft : c.field);
+        const QPixmap pm = dir ? QPixmap() : Thumbs::get()->of(QFileInfo(path));
+        if (!pm.isNull()) {
+            // Anfang der Seite, quer liegende in der Mitte
+            const double k = p->device()->devicePixelRatioF();
+            QRectF full(t.topLeft(), QSizeF(pm.size()).scaled(t.size(), Qt::KeepAspectRatioByExpanding));
+            if (full.width() > t.width())
+                full.moveLeft(t.center().x() - full.width() / 2);
+            p->setClipPath(clip);
+            p->drawPixmap(full, pm.scaled((full.size() * k).toSize(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation), QRectF());
+            p->setClipping(false);
+            p->setPen(QPen(c.border, 1));
+            p->setBrush(Qt::NoBrush);
+            p->drawPath(clip);
+        } else {
+            theme::icon(*p, dir ? "folder" : path.endsWith(".pdf", Qt::CaseInsensitive) ? "pdf" : "image", t.center(), 24, dir ? c.accent : c.dim);
+        }
+        const QFont f = theme::font(15, 600), f2 = theme::font(13, 450);
+        QRectF text(t.right() + 14, r.y(), 0, r.height());
+        text.setRight(r.right() - (menu ? 58 : 16));
+        const QString sub = i.data(SubRole).toString();
+        QRectF name = text;
+        p->setFont(f2);
+        p->setPen(c.dim);
+        if (text.width() > 420) { // Zeiten stehen untereinander, so findet man die neueste Datei schnell
+            const QRectF when(text.right() - 170, text.y(), 170, text.height());
+            p->drawText(when, Qt::AlignRight | Qt::AlignVCenter, QFontMetrics(f2).elidedText(sub, Qt::ElideRight, 170));
+            name.setRight(when.left() - 12);
+        } else {
+            p->drawText(text.adjusted(0, 30, 0, -8), Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f2).elidedText(sub, Qt::ElideRight, int(text.width())));
+            name.adjust(0, 7, 0, -26);
+        }
+        p->setFont(f);
+        p->setPen(c.text);
+        p->drawText(name, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f).elidedText(i.data(Qt::DisplayRole).toString(), Qt::ElideMiddle, int(name.width())));
+        if (menu)
+            theme::icon(*p, "more", QRectF(moreRect(o.rect, true)).center(), 22, c.dim);
+        p->restore();
+    }
     void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
     {
+        if (static_cast<FileGrid *>(parent())->isList())
+            return paintRow(p, o, i);
         const theme::Colors &c = colors();
         const QRectF r = QRectF(o.rect).adjusted(8, 8, -8, -8);
         const bool dir = i.data(DirRole).toBool();
@@ -162,7 +221,7 @@ public:
         p->setPen(c.dim);
         p->drawText(t.translated(0, 20), Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f2).elidedText(i.data(SubRole).toString(), Qt::ElideRight, int(t.width())));
         if (menu)
-            theme::icon(*p, "more", QRectF(moreRect(o.rect)).center(), 22, c.dim);
+            theme::icon(*p, "more", QRectF(moreRect(o.rect, false)).center(), 22, c.dim);
         p->restore();
     }
 };
@@ -202,14 +261,51 @@ void FileGrid::setFiles(const QVector<QFileInfo> &files)
 int FileGrid::count() const { return m_model->rowCount(); }
 QString FileGrid::path(int r) const { return m_model->index(r, 0).data(PathRole).toString(); }
 QRect FileGrid::cardRect(int r) const { return visualRect(m_model->index(r, 0)).translated(viewport()->pos()); }
-QRect FileGrid::menuRect(int r) const { return moreRect(cardRect(r)); }
+QRect FileGrid::menuRect(int r) const { return moreRect(cardRect(r), m_list); }
 
-void FileGrid::resizeEvent(QResizeEvent *e)
+bool FileGrid::wantsList() { return QSettings().value("files/list", false).toBool(); }
+
+void FileGrid::setList(bool on)
+{
+    if (m_button) {
+        m_button->setIconName(on ? "grid" : "list");
+        m_button->setName(on ? tr("Als Kacheln") : tr("Als Liste"));
+    }
+    if (on == m_list)
+        return;
+    // Was oben stand, bleibt zu sehen
+    const QModelIndex top = verticalScrollBar()->value() > 0 ? indexAt(QPoint(width() / 4, 30)) : QModelIndex();
+    m_list = on;
+    fit();
+    doItemsLayout();
+    if (top.isValid())
+        scrollTo(top, PositionAtTop);
+    viewport()->update();
+}
+
+IconButton *FileGrid::viewButton()
+{
+    m_button = new IconButton("list", tr("Als Liste"));
+    m_button->setObjectName("files-view");
+    connect(m_button, &QAbstractButton::clicked, this, [this] {
+        QSettings().setValue("files/list", !m_list);
+        setList(!m_list);
+    });
+    setList(m_list);
+    return m_button;
+}
+
+void FileGrid::fit()
 {
     // Karten füllen die Breite gleichmäßig
     // Qt hält beim Umbrechen Platz für die Bildlaufleiste frei, auch wenn keine da ist
     const int w = width() - 2 * frameWidth() - style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, verticalScrollBar()) - 4, cols = std::max(2, w / 196), cell = w / cols;
-    setGridSize({cell, std::clamp(int(cell * 1.18), 190, 262)});
+    setGridSize(m_list ? QSize(w, kRow) : QSize(cell, std::clamp(int(cell * 1.18), 190, 262)));
+}
+
+void FileGrid::resizeEvent(QResizeEvent *e)
+{
+    fit();
     QListView::resizeEvent(e);
 }
 
@@ -221,7 +317,7 @@ void FileGrid::mouseReleaseEvent(QMouseEvent *e)
     if (!i.isValid() || e->pos().x() < 0)
         return;
     const QString p = path(i.row());
-    if (m_menu && moreRect(visualRect(i)).adjusted(-4, -4, 8, 8).contains(e->pos()))
+    if (m_menu && moreRect(visualRect(i), m_list).adjusted(-4, -4, 8, 8).contains(e->pos()))
         emit menuRequested(p, menuRect(i.row()));
     else
         emit picked(p, i.data(DirRole).toBool());
@@ -250,10 +346,12 @@ QVector<Place> places()
                                                                   {QStandardPaths::HomeLocation, {"user", FileGrid::tr("Persönlich"), {}}}};
     for (const auto &e : std) {
         Place p = e.second;
-        p.path = QStandardPaths::writableLocation(e.first);
+        p.path = sys::folder(e.first);
         if (!p.path.isEmpty() && QFileInfo(p.path).isDir() && std::none_of(l.begin(), l.end(), [&](const Place &q) { return q.path == p.path; }))
             l << p;
     }
+    if (sys::apart())
+        return l;
 #ifdef Q_OS_WIN
     // USB-Sticks und weitere Platten. Netzlaufwerke fehlen, weil ein gerade nicht erreichbares alles aufhält.
     const QString system = qEnvironmentVariable("SystemDrive", "C:").toUpper() + "/";
@@ -376,6 +474,8 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
                 enter(m_dir + "/" + name);
         });
     });
+    m_grid = new FileGrid(false);
+    row->addWidget(m_grid->viewButton());
     row->addWidget(m_mk);
     m_mk->setVisible(m == Folder || m == Save);
 #ifdef Q_OS_WIN
@@ -387,7 +487,6 @@ FilePicker::FilePicker(QWidget *w, Mode m, const QString &title, const QString &
     connect(system, &QAbstractButton::clicked, this, &FilePicker::openSystemDialog);
     row->addWidget(system);
     right->addLayout(row);
-    m_grid = new FileGrid(false);
     right->addWidget(m_grid, 1);
     m_empty = dimLabel({});
     m_empty->setAlignment(Qt::AlignCenter);
@@ -440,7 +539,7 @@ void FilePicker::openSystemDialog()
         d->setNameFilter("PDF (*.pdf)");
     // Unter „Zuletzt“ gibt es keinen Ordner: dann dort, wo zuletzt etwas geholt wurde
     const QString last = m_dir.isEmpty() ? QSettings().value("pick/pdf").toString() : m_dir;
-    d->setDirectory(QFileInfo(last).isDir() ? last : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    d->setDirectory(QFileInfo(last).isDir() ? last : sys::folder(QStandardPaths::DocumentsLocation));
     if (m_mode == Save) {
         d->setDefaultSuffix("pdf");
         d->selectFile(sys::safeName(m_name->text()));

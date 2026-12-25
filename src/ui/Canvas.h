@@ -50,6 +50,10 @@ public:
     void setTwoColumns(bool on);
     bool twoColumns() const { return m_cols == 2; }
     QPointF mapFromPage(int page, const QPointF &pt) const { return toDev(page, pt) / dpr(); }
+    // Leerer Raum (Punkte) rund um das Papier, damit sich eine Kante weit hinausziehen lässt
+    void setRoom(const QMarginsF &m);
+    // Diesen Punkt der Seite an diese Stelle des Widgets legen, scale wie in View
+    void showAt(int page, const QPointF &pt, const QPointF &pos, double scale, bool smooth);
 
     // --- Auswahl
     bool hasSelection() const { return !m_sel.items.isEmpty(); }
@@ -280,6 +284,7 @@ private:
     int m_cols = 1, m_curPage = 0;
     bool m_fit = true, m_tapEnds = false;
     QMargins m_in;
+    QMarginsF m_room;
     QTimer m_settle, m_fling, m_hoverEnd, m_long;
     QPointF m_vel;
     QElapsedTimer m_flingClock;

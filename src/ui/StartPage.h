@@ -13,6 +13,7 @@ public:
     void refresh();
     // Ordner, in dem neue Notizen landen
     QString targetFolder() const;
+    int tab() const { return m_tab; }
     void setTab(int t);                   // 0 zuletzt, 1 eigene Notizen, 2 pCloud
     void reveal(const QString &path);     // Ordner einer Datei zeigen
     FileGrid *grid() const { return m_grid; }
@@ -40,6 +41,7 @@ protected:
 
 private:
     void fill();
+    bool topOfCloud() const;              // in pCloud, aber noch in keinem eigenen Ordner
     void startSearch();
     void showFolder(const QString &path);
     void endSearch();
@@ -51,7 +53,7 @@ private:
     QLabel *m_brand, *m_title, *m_empty;
     QVector<TextButton *> m_nav;
     TextButton *m_settings, *m_coffee;
-    IconButton *m_up, *m_newFolder, *m_clear;
+    IconButton *m_up, *m_view, *m_newFolder, *m_clear;
     QLineEdit *m_filter;
     FileGrid *m_grid;
     FileSearch *m_find;

@@ -67,6 +67,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_penPanel = new PenPanel(m_tools, root);
     m_pagePanel = new PagePanel(m_tools, root);
     m_extendPanel = new ExtendPanel(root);
+    m_stretch = new Stretcher(m_canvas);
     m_tablePanel = new TablePanel(root);
     m_jump = new JumpPanel(m_canvas, root);
     m_zoom = new ZoomPanel(m_canvas, root);
@@ -140,6 +141,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     });
     connect(m_extendPanel, &ExtendPanel::apply, this, &MainWindow::extend);
     connect(m_extendPanel, &ExtendPanel::removeAll, this, &MainWindow::removeExtension);
+    connect(m_extendPanel, &ExtendPanel::stretch, this, &MainWindow::startStretch);
+    connect(m_stretch, &Stretcher::stretched, this, [this](int side, double f, const Template &t) {
+        QVector<int> pages;
+        for (const quint64 id : std::as_const(m_stretchPages))
+            if (const int i = current() ? current()->indexOf(id) : -1; i >= 0)
+                pages << i;
+        setSpace(pages, side, f, t);
+        if (f > 0)
+            m_extendPanel->setSize(f * 100);
+    });
+    // Wer ein Werkzeug nimmt oder woanders hingeht, ist mit dem Ziehen fertig
+    connect(m_tools, &ToolState::toolChanged, m_stretch, &Stretcher::finish);
+    connect(m_tools, &ToolState::stateChanged, m_stretch, &Stretcher::finish);
+    connect(m_stack, &QStackedWidget::currentChanged, m_stretch, &Stretcher::finish);
     connect(m_tablePanel, &TablePanel::chosen, this, &MainWindow::insertTable);
     connect(m_start, &StartPage::newNote, this, [this](int paper) {
         m_tools->newPage.tpl.kind = Template::Kind(paper);
@@ -179,6 +194,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     connect(m_keys, &Keyboard::heightChanged, this, [this](int h) {
         placeAll();
         m_start->setKeyboard(h);
+        PopupPanel::keyboardMoved();
         if (Sheet::active())
             Sheet::active()->place();
     });
@@ -680,8 +696,47 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
     emit opened(d);
 }
 
-void MainWindow::newNote(const PageState *tpl, int count)
+// Wohin mit den eigenen Notizen? Gilt danach für alle
+void MainWindow::askLibrary(const std::function<void()> &then)
 {
+    const QString here = paths::library(), drive = findPCloudDrive();
+    const bool synced = SyncConfig::load().mode != SyncConfig::Off;
+    const auto take = [this, then](const QString &dir) {
+        paths::setLibrary(dir);
+        m_sync->reload();
+        m_start->refresh();
+        then();
+    };
+    QVector<MenuItem> l;
+    MenuItem device{"device", tr("Auf diesem Gerät"), [=] { take(here); }};
+    device.sub = synced ? tr("%1, wird mit pCloud abgeglichen").arg(shortPath(here)) : shortPath(here);
+    l << device;
+    if (!synced && !drive.isEmpty()) {
+        MenuItem cloud{"cloud", tr("Auf diesem Gerät und in pCloud"), [=] {
+            SyncConfig c = SyncConfig::load();
+            c.mode = SyncConfig::Folder;
+            c.folder = SyncConfig::folderFor({}, drive);
+            c.save();
+            take(here);
+        }};
+        cloud.sub = tr("Auf allen Geräten mit deiner pCloud dieselben Notizen");
+        l << cloud;
+    }
+    MenuItem other{"folder", tr("Anderer Ordner"), [=, this] {
+        FilePicker::choose(this, FilePicker::Folder, tr("Ordner für eigene Notizen"), here, take);
+    }};
+    other.sub = tr("Du suchst ihn selbst aus");
+    l << other;
+    Sheet::choose(this, tr("Wohin mit deinen Notizen?"), tr("Neue Notizen landen ab jetzt dort. Ändern kannst du das in den Einstellungen unter „Ablage“."), l)
+        ->setObjectName("ask-library");
+}
+
+void MainWindow::newNote(const PageState *tpl, int count, const QString &wanted)
+{
+    if (!paths::libraryChosen()) {
+        const auto copy = tpl ? std::make_shared<PageState>(*tpl) : nullptr;
+        return askLibrary([=, this] { newNote(copy.get(), count, paths::library()); });
+    }
     DocState st;
     PageState p;
     if (tpl) {
@@ -698,15 +753,20 @@ void MainWindow::newNote(const PageState *tpl, int count)
         p.id = newPageId();
         st.pages << std::make_shared<const PageState>(p);
     }
+    // Aus einem Dokument heraus sieht man nicht, was auf der Startseite offen war: dann nicht nach pCloud
+    const bool cloud = m_start->tab() == 2 && !inDocument();
+    const QString folder = !wanted.isEmpty() ? wanted : cloud || m_start->tab() == 1 ? m_start->targetFolder() : paths::library();
     QString path;
     // Name darf auch mit noch nicht gespeicherten Notizen nicht kollidieren
     for (int k = 1;; ++k) {
-        path = paths::freeName(m_start->targetFolder() + "/" + tr("Notiz %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm")) +
+        path = paths::freeName(folder + "/" + tr("Notiz %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm")) +
                                (k > 1 ? QStringLiteral(" (%1)").arg(k) : QString()) + ".pdf");
         if (std::none_of(m_docs.begin(), m_docs.end(), [&](const Tab &t) { return t.doc->path() == path; }))
             break;
     }
     addTab(std::make_unique<Document>(st, path));
+    if (cloud && wanted.isEmpty())
+        toast(tr("Diese Notiz liegt in: %1").arg(shortPath(folder)));
     if (m_tools->tool() != Tool::Pen)
         m_tools->setTool(Tool::Pen);
 }
@@ -975,23 +1035,51 @@ QVector<int> MainWindow::scopePages(int scope) const
     return r;
 }
 
-void MainWindow::extend(int side, double f, const Template &t, int scope)
+void MainWindow::setSpace(const QVector<int> &pages, int side, double f, const Template &t)
 {
     Document *d = current();
-    if (!d)
+    if (!d || pages.isEmpty())
         return;
     DocState n = d->state();
-    for (int i : scopePages(scope)) {
+    bool covered = false;
+    for (int i : pages) {
         PageState p = *n.pages[i];
+        const QRectF before = p.rect();
         p.ext.tpl = t;
         double &v = side == 0 ? p.ext.r : side == 1 ? p.ext.l : side == 2 ? p.ext.b : p.ext.t;
         v = (side < 2 ? p.size.width() : p.size.height()) * f;
+        if (!p.ext.any())
+            p.ext = {};
+        for (const ItemPtr &it : p.items)
+            covered |= before.contains(it->bounds.center()) && !p.rect().contains(it->bounds.center());
         n.pages[i] = std::make_shared<const PageState>(std::move(p));
     }
-    const int page = m_canvas->currentPage();
     d->apply(std::move(n));
+    if (covered)
+        toastUndo(tr("Notizen auf dem entfernten Platz sind jetzt verdeckt."));
+}
+
+void MainWindow::extend(int side, double f, const Template &t, int scope)
+{
+    if (!current())
+        return;
+    const int page = m_canvas->currentPage();
+    setSpace(scopePages(scope), side, f, t);
     m_canvas->fitWidth();
     m_canvas->goToPage(page);
+}
+
+void MainWindow::startStretch(int side, const Template &t, int scope)
+{
+    if (!inDocument())
+        return;
+    const QVector<int> pages = scopePages(scope);
+    m_stretchPages.clear();
+    for (int i : pages)
+        m_stretchPages << current()->page(i).id;
+    if (!pages.isEmpty() && !pages.contains(m_canvas->currentPage()))
+        m_canvas->goToPage(pages.first());
+    m_stretch->start(side, t);
 }
 
 void MainWindow::removeExtension(int scope)
@@ -1473,7 +1561,8 @@ void MainWindow::contextMenu(const QPoint &pos)
           << MenuItem{"sidenote", tr("Notizplatz"), [this, at] { m_extendPanel->popupAt(at); }}
           << MenuItem{"image", tr("Bild"), [this] { insertImageDialog(); }}
           << MenuItem{"fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); }}
-          << MenuItem{current()->page(m_canvas->currentPage()).marked ? "bookmarked" : "bookmark", tr("Lesezeichen"), [this] { trigger("bookmark"); }};
+          << MenuItem{current()->page(m_canvas->currentPage()).marked ? "bookmarked" : "bookmark", tr("Lesezeichen"), [this] { trigger("bookmark"); }}
+          << MenuItem{"trash", tr("Seite löschen"), [this, page = m_canvas->pageUnder(pos)] { removePages({page}); }};
     Menu::openAt(this, at, l, {}, l.size() == 5 || l.size() == 6 ? 3 : 4);
 }
 

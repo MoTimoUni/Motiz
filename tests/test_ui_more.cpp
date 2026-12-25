@@ -195,12 +195,7 @@ private slots:
             StartPage *s = u.w->m_start;
             QCOMPARE(s->targetFolder(), paths::library());
             s->setTab(2);
-            QCOMPARE(s->targetFolder(), drive + "/Applications/Motiz");
-            SyncConfig c;
-            c.mode = SyncConfig::Rclone;
-            c.save();
-            QCOMPARE(s->targetFolder(), paths::library());
-            SyncConfig{}.save();
+            QCOMPARE(s->targetFolder(), paths::library()); // nicht einfach nach pCloud
             // Direkt aus pCloud geöffnet: bleibt an ihrer Stelle, keine Kopie im Notizordner
             u.w->openPath(f.fileName());
             QTRY_COMPARE(u.w->documentCount(), 1);

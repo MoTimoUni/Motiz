@@ -63,6 +63,16 @@ void PopupPanel::closeCurrent()
         g_open->hide();
 }
 
+void PopupPanel::keyboardMoved()
+{
+    if (!g_open || !g_open->isVisible())
+        return;
+    g_open->refit();
+    g_open->place();
+    if (QWidget *f = QApplication::focusWidget(); f && g_open->isAncestorOf(f))
+        g_open->m_scroll->ensureWidgetVisible(f, 0, 24);
+}
+
 void PopupPanel::refit()
 {
     m_content->layout()->invalidate();
@@ -187,7 +197,7 @@ bool PopupPanel::eventFilter(QObject *o, QEvent *e)
             keep = true;
         if (!keep)
             hide();
-    } else if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape && !Sheet::active()) {
+    } else if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape && !Sheet::active() && o->objectName() != "number") {
         hide();
         return true;
     }
@@ -569,6 +579,24 @@ void Sheet::ask(QWidget *w, const QString &title, const QString &label, const QS
     s->open();
     e->setFocus();
     e->selectAll();
+}
+
+Sheet *Sheet::choose(QWidget *w, const QString &title, const QString &text, const QVector<MenuItem> &items)
+{
+    auto *s = new Sheet(w, title, 480);
+    auto *l = dimLabel(text);
+    l->setWordWrap(true);
+    s->body()->addWidget(l);
+    for (const MenuItem &i : items) {
+        auto *b = new MenuRow(i);
+        connect(b, &QAbstractButton::clicked, s, [s, run = i.run] {
+            s->done();
+            run();
+        });
+        s->body()->addWidget(b);
+    }
+    s->open();
+    return s;
 }
 
 bool Sheet::confirm(QWidget *w, const QString &title, const QString &text, const QString &ok, bool danger)

@@ -9,6 +9,7 @@
 #include "Sidebar.h"
 #include "Stage.h"
 #include "StartPage.h"
+#include "Stretcher.h"
 #include "core/Sync.h"
 
 #include <QMainWindow>
@@ -26,12 +27,14 @@ class MainWindow : public QMainWindow {
     friend class TestUiText;
     friend class TestUiCrawl;
     friend class TestUiTouch;
+    friend class TestUiSize;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
     void openPath(const QString &path);     // lädt im Hintergrund
-    void newNote(const PageState *page = nullptr, int count = 1);
+    // Fragt beim ersten Mal, wohin. folder leer: dorthin, wo man gerade ist
+    void newNote(const PageState *page = nullptr, int count = 1, const QString &folder = {});
     void showStart();
     bool closeAll();                        // speichert alles; false = Abbruch
     void restoreSession();
@@ -89,6 +92,9 @@ private:
     void removePages(const QVector<int> &pages);
     void showPagePanel(QWidget *anchor);
     void extend(int side, double frac, const Template &t, int scope);
+    void startStretch(int side, const Template &t, int scope);
+    void setSpace(const QVector<int> &pages, int side, double frac, const Template &t);
+    void askLibrary(const std::function<void()> &then);
     void removeExtension(int scope);
     QVector<int> scopePages(int scope) const;
     void insertImageDialog();
@@ -161,6 +167,8 @@ private:
     PenPanel *m_penPanel;
     PagePanel *m_pagePanel;
     ExtendPanel *m_extendPanel;
+    Stretcher *m_stretch;
+    QVector<quint64> m_stretchPages;
     TablePanel *m_tablePanel;
     JumpPanel *m_jump;
     ZoomPanel *m_zoom;

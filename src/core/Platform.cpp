@@ -13,6 +13,15 @@
 #endif
 
 QString sys::home() { return qEnvironmentVariable("NB_HOME", QDir::homePath()); }
+bool sys::apart() { return qEnvironmentVariableIsSet("NB_HOME"); }
+
+QString sys::folder(QStandardPaths::StandardLocation l)
+{
+    // Windows nimmt diese Ordner aus der Registrierung: Ein Testlauf schriebe sonst in die echten
+    if (!apart())
+        return QStandardPaths::writableLocation(l);
+    return l == QStandardPaths::HomeLocation ? home() : home() + "/" + QStandardPaths::displayName(l);
+}
 
 bool sys::replaceFile(const QString &from, const QString &to)
 {
