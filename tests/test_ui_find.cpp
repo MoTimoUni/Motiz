@@ -345,7 +345,7 @@ private slots:
         auto *e = Sheet::active()->findChild<QLineEdit *>();
         e->setText("Chemie Übung");
         u.touchTap(u.mid(Sheet::active()->findChild<QWidget *>("sheet-ok")));
-        QTRY_COMPARE(f->rows().last(), QString("Chemie Übung"));
+        QTRY_COMPARE(f->rows().value(1), QString("Chemie Übung")); // zwischendurch ist die Liste leer
         // Ordner öffnen beendet die Suche
         QTRY_VERIFY(!f->running());
         QTest::qWait(30);
