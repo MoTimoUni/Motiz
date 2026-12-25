@@ -55,6 +55,8 @@ T("„%1“ wurde auf deinem Gerät von einem anderen Programm geändert und ble
 T("Auf dem Gerät weiter mitschreiben", "Keep updating the file on this device")
 T("Auch die Datei „%1“ auf deinem Gerät wieder mitschreiben?", "Update the file “%1” on your device again too?")
 T("„%1“ endgültig aus diesem Browser löschen?", "Permanently delete “%1” from this browser?")
+T("Der Browser konnte deine Notizen nicht sichern, vermutlich fehlt Platz. Lade sie herunter, bevor du Motiz schließt.",
+  "The browser couldn’t store your notes, probably because it is out of space. Download them before you close Motiz.")
 T("Wo deine Notizen liegen", "Where your notes are kept")
 T("In diesem Browser auf diesem Gerät. Nichts davon geht an einen Server. Löschst du die Browserdaten, sind auch die Notizen weg.",
   "In this browser on this device. None of it goes to a server. If you clear your browser data, your notes are gone too.")

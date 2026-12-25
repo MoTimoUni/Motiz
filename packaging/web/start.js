@@ -49,6 +49,16 @@ async function los() {
   if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
     return ende(t('Dieser Browser kann Motiz nicht ausführen. Es klappt mit einem aktuellen Chrome, Edge, Firefox oder Safari.',
                   'This browser can’t run Motiz. It works with a current version of Chrome, Edge, Firefox or Safari.'));
+  // Zwei Tabs mit denselben Notizen würden sich gegenseitig überschreiben: Nur einer arbeitet, der andere wartet
+  const bleiben = () => new Promise(() => {});
+  if (!await new Promise(ja => navigator.locks.request('motiz', { ifAvailable: true }, s => { ja(!!s); return s ? bleiben() : null; }))) {
+    balken.style.visibility = 'hidden';
+    text.textContent = t('Motiz ist schon in einem anderen Tab offen. Sobald du ihn schließt, geht es hier weiter.',
+                         'Motiz is already open in another tab. As soon as you close it, you can carry on here.');
+    await new Promise(ja => navigator.locks.request('motiz', () => { ja(); return bleiben(); }));
+    balken.style.visibility = 'visible';
+    text.textContent = t('Motiz wird geladen …', 'Loading Motiz …');
+  }
   const teile = window.motizTeile, summe = Object.values(teile).reduce((a, b) => a + b, 0), stand = {};
   const blobs = Object.fromEntries(await Promise.all(Object.entries(teile).map(async ([name, groesse]) =>
     [name, await holen(name + '?' + window.motizFassung, groesse, x => {
@@ -62,10 +72,27 @@ async function los() {
     preRun: [m => {
       // Alles im persönlichen Ordner bleibt im Browser liegen, geschrieben wird von selbst
       m.FS.mkdirTree(HEIM);
-      m.FS.mount(m.IDBFS, { autoPersist: true }, HEIM);
+      const platz = m.FS.mount(m.IDBFS, { autoPersist: true }, HEIM).mount, sichern = m.IDBFS.syncfs;
+      let fehler = 0;
+      m.IDBFS.syncfs = (mount, holen, fertig) => sichern(mount, holen, e => {
+        fertig(e);
+        if (holen) return;
+        // Wurde eine Datei während des Sicherns umbenannt, klappt es beim nächsten Mal. Alles andere bekommt der Nutzer gesagt.
+        fehler = e ? fehler + 1 : 0;
+        if (!e) return;
+        console.warn(e);
+        if (fehler === 3) m._motiz_store_failed();
+        setTimeout(() => m.IDBFS.queuePersist(mount), fehler < 3 ? 300 : 10000);
+      });
+      m.motizUngesichert = () => fehler > 0 || !!platz.idbPersistState;
       m.addRunDependency('notizen');
       m.FS.syncfs(true, e => {
-        if (e) console.error(e);
+        // Ohne die alten Notizen nicht anfangen: Das nächste Sichern würde sie löschen
+        if (e) {
+          console.error(e);
+          return ende(t('Motiz kommt nicht an deine Notizen in diesem Browser. Bitte lade die Seite neu. Im privaten Modus klappt es nicht.',
+                        'Motiz can’t reach your notes in this browser. Please reload the page. It doesn’t work in private mode.'));
+        }
         m.removeRunDependency('notizen');
       });
     }],

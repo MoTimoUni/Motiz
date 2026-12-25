@@ -182,7 +182,12 @@ EM_JS(void, js_fullscreen, (int on), {
 EM_JS(void, js_watch, (), {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _motiz_hidden(); });
     window.addEventListener('pagehide', () => _motiz_hidden());
-    window.addEventListener('beforeunload', e => { if (_motiz_unsaved() || Module.motiz.busy.size) e.preventDefault(); });
+    window.addEventListener('beforeunload', e => {
+        if (!_motiz_unsaved() && !Module.motiz.busy.size && !Module.motizUngesichert())
+            return;
+        _motiz_hidden(); // sichern, solange der Browser noch fragt
+        e.preventDefault();
+    });
     document.addEventListener('fullscreenchange', () => _motiz_fullscreen_changed());
     navigator.storage?.persist?.(); // sonst darf der Browser bei Platzmangel aufräumen
 });
@@ -214,6 +219,11 @@ EMSCRIPTEN_KEEPALIVE void motiz_write_failed(const char *name, int changed)
 {
     if (g_page.writeFailed)
         g_page.writeFailed(QString::fromUtf8(name), changed);
+}
+EMSCRIPTEN_KEEPALIVE void motiz_store_failed()
+{
+    if (g_page.storeFailed)
+        g_page.storeFailed();
 }
 EMSCRIPTEN_KEEPALIVE void motiz_links_ready()
 {

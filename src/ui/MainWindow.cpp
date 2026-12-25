@@ -252,6 +252,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
             setFocusMode(false);
     };
     page.linksReady = [this] { askRelink(); };
+    page.storeFailed = [this] { toast(tr("Der Browser konnte deine Notizen nicht sichern, vermutlich fehlt Platz. Lade sie herunter, bevor du Motiz schließt."), 15000); };
     page.writeFailed = [this](const QString &name, bool changed) {
         toast(changed ? tr("„%1“ wurde auf deinem Gerät von einem anderen Programm geändert und bleibt so. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name) : tr("„%1“ auf deinem Gerät lässt sich nicht mehr ändern. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name), 9000);
     };

@@ -29,6 +29,7 @@ struct Page {
     std::function<bool()> unsaved;           // fragt der Browser beim Schließen nach?
     std::function<void()> fullscreenChanged; // auch mit Esc
     std::function<void(const QString &name, bool changed)> writeFailed; // changed: von einem anderen Programm geändert
+    std::function<void()> storeFailed;       // der Browser nimmt nichts mehr an, meist fehlt der Platz
     std::function<void()> linksReady;
 };
 void watch(const Page &p);
