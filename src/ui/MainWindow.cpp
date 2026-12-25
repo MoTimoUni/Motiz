@@ -701,8 +701,11 @@ void MainWindow::askLibrary(const std::function<void()> &then)
 {
     const QString here = paths::library(), drive = findPCloudDrive();
     const bool synced = SyncConfig::load().mode != SyncConfig::Off;
-    const auto take = [this, then](const QString &dir) {
+    const auto take = [this, then, here](const QString &dir) {
         paths::setLibrary(dir);
+        // Der voreingestellte Ordner entsteht schon beim Start. Bleibt er leer zurück, weg damit
+        if (dir != here && here == sys::home() + "/Motiz")
+            QDir().rmdir(here);
         m_sync->reload();
         m_start->refresh();
         then();

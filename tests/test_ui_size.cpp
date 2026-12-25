@@ -491,6 +491,26 @@ private slots:
         u.w->showStart();
         QCOMPARE(u.w->m_start->targetFolder(), other);
         QTRY_COMPARE(u.w->m_start->grid()->count(), 1);
+        // Der voreingestellte Ordner bleibt nicht leer zurück; steht etwas darin, schon
+        const QString usual = sys::home() + "/Motiz";
+        for (const bool full : {false, true}) {
+            QSettings().remove("library");
+            QSettings().remove("libraryChosen");
+            QCOMPARE(paths::library(), usual);
+            QVERIFY(QFileInfo(usual).isDir());
+            if (full)
+                QVERIFY(QFile(usual + "/Alt.pdf").open(QIODevice::WriteOnly));
+            u.w->askLibrary([] {});
+            QTest::qWait(500); // bis die Karte steht
+            u.touchTap(u.mid(u.find("menu-folder")));
+            QTRY_VERIFY(u.w->findChild<FilePicker *>());
+            u.w->findChild<FilePicker *>()->enter(other);
+            QTest::qWait(250);
+            u.touchTap(u.mid(u.w->findChild<FilePicker *>()->findChild<QWidget *>("sheet-ok")));
+            QTRY_COMPARE(paths::library(), other);
+            QCOMPARE(QFileInfo(usual).isDir(), full);
+            QTest::qWait(250);
+        }
     }
     void askWithCloud()
     {
