@@ -11,7 +11,7 @@ Bis Version 0.4 hieß das Programm Notizblatt. Alles wird direkt als normale PDF
 ## Installieren (Kubuntu 26.04)
 
 ```bash
-sudo apt install ./motiz_1.1.3_amd64.deb
+sudo apt install ./motiz_1.1.4_amd64.deb
 ```
 
 Danach steht „Motiz“ im Startmenü. Im Dateimanager öffnest du eine PDF mit Rechtsklick → Öffnen mit → Motiz.
