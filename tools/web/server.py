@@ -8,4 +8,5 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'self' blob:; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "no-cache"); super().end_headers()
     def log_message(self, *a): pass
+http.server.ThreadingHTTPServer.request_queue_size = 128  # mehrere Browser gleichzeitig
 http.server.ThreadingHTTPServer(("127.0.0.1", 8791), functools.partial(H, directory=sys.argv[1])).serve_forever()

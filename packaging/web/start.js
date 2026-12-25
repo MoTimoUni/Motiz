@@ -44,6 +44,45 @@ addEventListener('pointermove', e => {
     }));
 }, true);
 
+// Qt gibt dem Browser für jedes Bild das ganze Fenster, auch wenn nur ein kurzer Strich dazukommt. Auf dem Surface
+// sind das über 20 MB, und Firefox braucht dafür selbst auf einem schnellen PC 15 ms. Deshalb merken wir uns, welche
+// Zeilen Qt wirklich erneuert hat, und geben nur die weiter. (Über WebGL war Schreiben schneller, Rollen langsamer.)
+const holeFlaeche = HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext = function (art, ...rest) {
+  const flaeche = holeFlaeche.call(this, art, ...rest);
+  if (art !== '2d' || !flaeche || !this.classList.contains('qt-window-canvas')) return flaeche;
+  // Eine neue Größe leert die Fläche: danach einmal alles
+  let leer = true;
+  for (const mass of ['width', 'height']) {
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, mass);
+    Object.defineProperty(this, mass, { configurable: true, get, set(wert) { leer = true; set.call(this, wert); } });
+  }
+  return {
+    createImageData(b, h) {
+      const bild = flaeche.createImageData(b, h), teile = [];
+      return {
+        data: {
+          // Qt ruft das auf mit einem Block aus ganzen Zeilen oder mit einem Stück einer einzelnen Zeile
+          set(punkte, ab) {
+            bild.data.set(punkte, ab);
+            const p = ab / 4, x = p % b, y = (p - x) / b, n = punkte.length / 4, t = teile[teile.length - 1];
+            const breit = Math.min(n, b), hoch = Math.ceil(n / b);
+            if (t && t.x === x && t.b === breit && t.y + t.h === y) t.h += hoch;
+            else teile.push({ x, y, b: breit, h: hoch });
+          },
+        },
+        zeigen() {
+          if (leer) flaeche.putImageData(bild, 0, 0);
+          else for (const t of teile) flaeche.putImageData(bild, 0, 0, t.x, t.y, t.b, t.h);
+          leer = false;
+          teile.length = 0;
+        },
+      };
+    },
+    putImageData: bild => bild.zeigen(),
+  };
+};
+
 async function los() {
   text.textContent = t('Motiz wird geladen …', 'Loading Motiz …');
   if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
