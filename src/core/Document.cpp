@@ -346,7 +346,7 @@ void Document::setTemplate(const QVector<int> &idx, const Template &t)
     DocState n = m_state;
     bool any = false;
     for (int i : idx) {
-        if (!n.pages[i]->blank)
+        if (!n.pages[i]->blank || n.pages[i]->tpl == t)
             continue;
         PageState p = *n.pages[i];
         p.tpl = t;

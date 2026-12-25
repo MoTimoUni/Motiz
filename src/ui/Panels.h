@@ -75,6 +75,8 @@ public:
     const Template &value() const { return m_t; }
 signals:
     void changed();
+    void started();  // Linienabstand wird gezogen: ein Schritt für Rückgängig
+    void finished();
 private:
     void mixPaper();
     Template m_t;
@@ -102,6 +104,21 @@ private:
     QWidget *m_custom, *m_places;
     Stepper *m_count, *m_cw, *m_ch;
     TextButton *m_create;
+};
+
+// Papier vorhandener Seiten: Muster, Linienabstand und Farbe, wirkt sofort
+class PaperPanel : public PopupPanel {
+    Q_OBJECT
+public:
+    explicit PaperPanel(QWidget *window);
+    void prepare(const Template &t, bool more); // more: es gibt noch andere Seiten mit Papier
+signals:
+    void changed(const Template &t, bool everywhere);
+    void started();
+    void finished();
+private:
+    TemplatePicker *m_tpl;
+    TextButton *m_all;
 };
 
 class ExtendPanel : public PopupPanel {

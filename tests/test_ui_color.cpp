@@ -198,6 +198,73 @@ private slots:
         QCOMPARE(spy.size(), 1); // genau eine Antwort
         QCOMPARE(spy[0][0].value<QColor>(), QColor(Qt::white));
     }
+    // Muster, Linienabstand und Farbe vorhandener Seiten
+    void paperOfOldPages()
+    {
+        Ui u;
+        u.note(Template::Lined);
+        u.w->quickAddPage(false);
+        u.w->quickAddPage(false);
+        QCOMPARE(u.d()->pageCount(), 3);
+        u.c()->goToPage(1);
+        QTest::qWait(1100);
+        const auto tpl = [&](int i) { return u.d()->page(i).tpl; };
+        QVERIFY(u.w->preparePaper({1}));
+        PaperPanel *p = u.w->m_paperPanel;
+        p->popup(u.find("btn-undo"));
+        QTest::qWait(250);
+        auto *all = p->findChild<QWidget *>("paper-all");
+        QVERIFY(all->isVisible());
+        u.shot("papier", nullptr);
+        const auto tiles = p->findChild<TemplatePicker *>()->findChildren<Tile *>();
+        const auto tile = [&](const QString &name) {
+            for (Tile *t : tiles)
+                if (t->text() == name)
+                    return t;
+            return static_cast<Tile *>(nullptr);
+        };
+        QVERIFY(tile("Punkte") && tile("Hellgelb") && tile("Blanko"));
+        // Nur diese Seite, und die Farbe bleibt beim Wechsel des Musters
+        u.touchTap(u.mid(tile("Hellgelb")));
+        u.touchTap(u.mid(tile("Punkte")));
+        QCOMPARE(tpl(1).kind, Template::Dots);
+        QCOMPARE(tpl(1).paper, QColor("#FFF9C9"));
+        QCOMPARE(tpl(0).kind, Template::Lined);
+        QCOMPARE(tpl(2).kind, Template::Lined);
+        // Linienabstand ziehen ist ein Schritt zurück
+        auto *space = p->findChild<ValueSlider *>();
+        const double before = tpl(1).effectiveSpacing();
+        const QPoint k = space->mapTo(u.w.get(), space->knob().toPoint());
+        u.touchDrag(k, k + QPoint(60, 0));
+        QVERIFY(tpl(1).effectiveSpacing() > before + 1);
+        u.w->trigger("undo");
+        QCOMPARE(tpl(1).effectiveSpacing(), before);
+        // Muster weg, dann für alle
+        u.touchTap(u.mid(tile("Blanko")));
+        QCOMPARE(tpl(1).kind, Template::Blank);
+        QCOMPARE(tpl(1).paper, QColor("#FFF9C9"));
+        u.touchTap(u.mid(all));
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(tpl(i).kind, Template::Blank);
+            QCOMPARE(tpl(i).paper, QColor("#FFF9C9"));
+        }
+        QTRY_VERIFY(!p->isVisible());
+        // Gilt auch noch nach dem Speichern
+        QVERIFY(u.d()->saveNow());
+        const QString f = u.d()->path();
+        const auto src = PdfSource::open(fileBytes(f));
+        QVERIFY(src);
+        const DocState again = PdfSource::stateFor(src);
+        QCOMPARE(again.pages.size(), 3);
+        QCOMPARE(again.pages[1]->tpl, tpl(1));
+    }
+    // In einer fremden PDF gibt es kein Papier von Motiz
+    void noPaperInOtherPdfs()
+    {
+        Ui u;
+        QVERIFY(u.open(foreignPdf()));
+        QVERIFY(!u.w->preparePaper({0}));
+    }
     // Eine blass gefüllte Form lässt sich nachträglich kräftiger machen, nicht nur blasser
     void fillGetsStronger()
     {

@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <emscripten.h>
 
 // ---------------------------------------------------------------- Browser
@@ -162,6 +163,62 @@ EM_JS(void, js_download, (const char *name, const char *mime, const void *data, 
     setTimeout(() => URL.revokeObjectURL(url), 120000);
 });
 
+// Erst fragen, dann rechnen: Der Browser zeigt sein Fenster nur kurz nach einem Tippen
+EM_JS(int, js_can_ask, (), { return window.showSaveFilePicker && window.showDirectoryPicker ? 1 : 0; });
+EM_JS(void, js_ask_where, (int id, const char *cname, const char *cmime, int folder), {
+    const M = Module.motiz, name = UTF8ToString(cname), mime = UTF8ToString(cmime), endung = name.slice(name.lastIndexOf('.'));
+    (folder ? window.showDirectoryPicker({ mode: 'readwrite' })
+            : window.showSaveFilePicker({ suggestedName: name, types: [{ accept: { [mime]: [endung] } }] })).then(h => {
+        (M.places ??= new Map()).set(id, h);
+        const p = stringToNewUTF8(h.name);
+        _motiz_place(id, 1, p);
+        _free(p);
+    }).catch(e => {
+        if (e.name !== 'AbortError')
+            console.warn(e);
+        _motiz_place(id, e.name === 'AbortError' ? 0 : -1, 0);
+    });
+});
+EM_JS(void, js_put, (int id, int job, const char *cname, const void *data, int size), {
+    const M = Module.motiz, h = M.places.get(id), bytes = HEAPU8.slice(data, data + size);
+    let name = UTF8ToString(cname);
+    (async () => {
+        let f = h;
+        if (h.kind === 'directory') {
+            const punkt = name.lastIndexOf('.'), vorn = name.slice(0, punkt), hinten = name.slice(punkt);
+            const da = n => h.getFileHandle(n).then(() => true, e => e.name !== 'NotFoundError');
+            name = vorn + hinten;
+            for (let i = 2; await da(name); i++)
+                name = vorn + ' ' + i + hinten;
+            f = await h.getFileHandle(name, { create: true });
+        }
+        const w = await f.createWritable();
+        try {
+            await w.write(bytes);
+            await w.close();
+        } catch (e) {
+            await w.abort().catch(() => {});
+            throw e;
+        }
+        // Ist es eine Datei, die Motiz ohnehin mitschreibt, war das keine fremde Änderung
+        for (const [path, l] of M.links)
+            if (await l.h.isSameEntry(f)) {
+                l.stand = await M.stand(l.h);
+                M.set(path, l);
+            }
+        _motiz_put(job, 1);
+    })().catch(e => { console.warn(e); _motiz_put(job, 0); });
+});
+EM_JS(void, js_follow, (int id, const char *cpath), {
+    const M = Module.motiz, h = M.places.get(id), path = UTF8ToString(cpath);
+    M.stand(h).then(stand => {
+        M.set(path, { h, stand, ok: true });
+        const p = stringToNewUTF8(path);
+        _motiz_relinked(p, 1);
+        _free(p);
+    }).catch(console.error);
+});
+
 EM_JS(int, js_confirm, (const char *t), { return window.confirm(UTF8ToString(t)) ? 1 : 0; });
 EM_JS(int, js_pick_color, (), {
     if (!window.EyeDropper)
@@ -207,12 +264,30 @@ EM_JS(void, js_watch, (), {
 static QHash<int, std::function<void(const QString &)>> g_picks;
 static web::Page g_page;
 static std::function<void(const QColor &, bool)> g_color;
+static int g_next = 0;
+struct Place {
+    QString name;
+    std::function<void(int, const QString &)> ready;
+};
+static QHash<int, Place> g_places;
+static QHash<int, std::function<void(bool)>> g_puts;
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE void motiz_picked(int id, const char *path)
 {
     if (const auto f = g_picks.take(id))
         f(QString::fromUtf8(path));
+}
+// 0: abgebrochen, -1: ging nicht, dann eben zu den Downloads
+EMSCRIPTEN_KEEPALIVE void motiz_place(int id, int ok, const char *name)
+{
+    if (const Place p = g_places.take(id); ok && p.ready)
+        p.ready(ok > 0 ? id : 0, ok > 0 ? QString::fromUtf8(name) : p.name);
+}
+EMSCRIPTEN_KEEPALIVE void motiz_put(int job, int ok)
+{
+    if (const auto f = g_puts.take(job))
+        f(ok);
 }
 // -1: abgebrochen, -2: ging nicht
 EMSCRIPTEN_KEEPALIVE void motiz_color(int rgb)
@@ -301,7 +376,29 @@ QString web::linkedName(const QString &path, bool waiting)
 
 void web::moved(const QString &from, const QString &to) { js_move_link(from.toUtf8().constData(), to.toUtf8().constData()); }
 void web::stored(const QString &path) { js_write_back(path.toUtf8().constData()); }
-void web::download(const QString &name, const QByteArray &b, const char *mime) { js_download(name.toUtf8().constData(), mime, b.constData(), int(b.size()), 0); }
+bool web::canAskWhere() { return js_can_ask(); }
+void web::askWhere(const QString &name, const char *mime, bool folder, const std::function<void(int, const QString &)> &ready)
+{
+    if (!canAskWhere())
+        return ready(0, name);
+    g_places[++g_next] = {name, ready};
+    js_ask_where(g_next, name.toUtf8().constData(), mime, folder);
+}
+void web::put(int place, const QString &name, const QByteArray &b, const char *mime, const std::function<void(bool)> &done)
+{
+    if (!place) {
+        js_download(name.toUtf8().constData(), mime, b.constData(), int(b.size()), 0);
+        return done(true);
+    }
+    static const QRegularExpression bad("[\\\\/:*?\"<>|]");
+    g_puts[++g_next] = done;
+    js_put(place, g_next, QString(name).replace(bad, "-").toUtf8().constData(), b.constData(), int(b.size()));
+}
+void web::follow(int place, const QString &path)
+{
+    if (place)
+        js_follow(place, path.toUtf8().constData());
+}
 void web::show(const QByteArray &pdf) { js_download("Motiz.pdf", "application/pdf", pdf.constData(), int(pdf.size()), 1); }
 void web::relink(const QString &path) { js_relink(path.toUtf8().constData()); }
 bool web::confirm(const QString &text) { return js_confirm(text.toUtf8().constData()); }

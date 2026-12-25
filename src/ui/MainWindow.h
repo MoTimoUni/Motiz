@@ -100,6 +100,8 @@ private:
     void showPagePanel(QWidget *anchor);
     void extend(int side, double frac, const Template &t, int scope);
     void startStretch(int side, const Template &t, int scope);
+    bool preparePaper(const QVector<int> &pages);  // Feld „Papier ändern“ für diese Seiten; false: keine hat Papier von Motiz
+    void setPaper(const Template &t, bool everywhere);
     void setSpace(const QVector<int> &pages, int side, double frac, const Template &t);
     void askLibrary(const std::function<void()> &then);
     void removeExtension(int scope);
@@ -177,7 +179,8 @@ private:
     PagePanel *m_pagePanel;
     ExtendPanel *m_extendPanel;
     Stretcher *m_stretch;
-    QVector<quint64> m_stretchPages;
+    QVector<quint64> m_stretchPages, m_paperPages;
+    PaperPanel *m_paperPanel;
     TablePanel *m_tablePanel;
     JumpPanel *m_jump;
     ZoomPanel *m_zoom;

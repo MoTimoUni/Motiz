@@ -70,6 +70,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_penPanel = new PenPanel(m_tools, root);
     m_pagePanel = new PagePanel(m_tools, root);
     m_extendPanel = new ExtendPanel(root);
+    m_paperPanel = new PaperPanel(root);
     m_stretch = new Stretcher(m_canvas);
     m_tablePanel = new TablePanel(root);
     m_jump = new JumpPanel(m_canvas, root);
@@ -143,6 +144,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
             newNote(&p, n);
     });
     connect(m_extendPanel, &ExtendPanel::apply, this, &MainWindow::extend);
+    connect(m_paperPanel, &PaperPanel::changed, this, &MainWindow::setPaper);
+    connect(m_paperPanel, &PaperPanel::started, this, [this] { if (current()) current()->beginGesture(); });
+    connect(m_paperPanel, &PaperPanel::finished, this, [this] { if (current()) current()->endGesture(); });
     connect(m_extendPanel, &ExtendPanel::removeAll, this, &MainWindow::removeExtension);
     connect(m_extendPanel, &ExtendPanel::stretch, this, &MainWindow::startStretch);
     connect(m_stretch, &Stretcher::stretched, this, [this](int side, double f, const Template &t) {
@@ -1107,6 +1111,33 @@ QVector<int> MainWindow::scopePages(int scope) const
     return r;
 }
 
+bool MainWindow::preparePaper(const QVector<int> &pages)
+{
+    const Document *d = current();
+    m_paperPages.clear();
+    int blank = 0;
+    for (int i = 0; d && i < d->pageCount(); ++i)
+        blank += d->page(i).blank;
+    for (int i : pages)
+        if (d && i >= 0 && i < d->pageCount() && d->page(i).blank)
+            m_paperPages << d->page(i).id;
+    if (m_paperPages.isEmpty())
+        return false;
+    m_paperPanel->prepare(d->page(d->indexOf(m_paperPages.first())).tpl, blank > m_paperPages.size());
+    return true;
+}
+
+void MainWindow::setPaper(const Template &t, bool everywhere)
+{
+    Document *d = current();
+    QVector<int> pages;
+    for (int i = 0; d && i < d->pageCount(); ++i)
+        if (d->page(i).blank && (everywhere || m_paperPages.contains(d->page(i).id)))
+            pages << i;
+    if (!pages.isEmpty())
+        d->setTemplate(pages, t);
+}
+
 void MainWindow::setSpace(const QVector<int> &pages, int side, double f, const Template &t)
 {
     Document *d = current();
@@ -1345,17 +1376,35 @@ void MainWindow::exportPdf(bool flat)
     const QString start = QFileInfo(d->path()).path() + "/" + d->title() + (flat ? tr(" (flach)") : tr(" (Kopie)")) + ".pdf", own = d->path();
     const DocState st = d->state();
 #ifdef Q_OS_WASM
-    toast(tr("Exportiere …"), 60000);
-    QThreadPool::globalInstance()->start([=, self = QPointer<MainWindow>(this), name = QFileInfo(start).fileName()] {
-        WriteOptions o;
-        o.flattenAll = flat;
-        QString err;
-        const QByteArray b = writePdf(st, o, &err);
-        QMetaObject::invokeMethod(qApp, [=] {
-            if (!b.isEmpty())
-                web::download(name, b, "application/pdf");
-            if (self)
-                self->toast(b.isEmpty() ? tr("Export fehlgeschlagen: %1").arg(err) : tr("Heruntergeladen: %1").arg(name), 5000);
+    // Die Notiz selbst liegt nur im Browser: Auf dem Gerät ist es keine Kopie, sondern die Datei
+    web::askWhere(flat ? QFileInfo(start).fileName() : d->title() + ".pdf", "application/pdf", false, [=, self = QPointer<MainWindow>(this)](int place, const QString &name) {
+        if (self)
+            self->toast(tr("Exportiere …"), 60000);
+        QThreadPool::globalInstance()->start([=] {
+            WriteOptions o;
+            o.flattenAll = flat;
+            QString err;
+            const QByteArray b = writePdf(st, o, &err);
+            QMetaObject::invokeMethod(qApp, [=] {
+                if (b.isEmpty()) {
+                    if (self)
+                        self->toast(tr("Export fehlgeschlagen: %1").arg(err), 5000);
+                    return;
+                }
+                web::put(place, name, b, "application/pdf", [=](bool ok) {
+                    if (!self)
+                        return;
+                    if (!ok)
+                        return self->toast(tr("„%1“ ließ sich nicht schreiben. Ist die Datei woanders offen?").arg(name), 6000);
+                    if (!place)
+                        return self->toast(tr("Heruntergeladen: %1").arg(name), 5000);
+                    // Eine bearbeitbare Kopie kann ab jetzt die Datei auf dem Gerät sein
+                    const Document *d = self->current();
+                    if (flat || !d || d->path() != own || !web::linkedName(own).isEmpty())
+                        return self->toast(tr("Gespeichert: %1").arg(name), 5000);
+                    self->m_toast->say(tr("Gespeichert: %1. Weitere Änderungen auch dorthin schreiben?").arg(name), 12000, tr("Ja"), [=] { web::follow(place, own); });
+                });
+            });
         });
     });
     return;
@@ -1389,14 +1438,22 @@ void MainWindow::exportImages()
         pages << qMakePair(i, d->state().pages[i]);
     const QString title = d->title();
 #ifdef Q_OS_WASM
-    for (const auto &p : pages) {
-        QByteArray png;
-        QBuffer b(&png);
-        b.open(QIODevice::WriteOnly);
-        TileRenderer::renderPage(*p.second, 200 / 72.0).save(&b, "PNG");
-        web::download(tr("%1 Seite %2").arg(title).arg(p.first + 1) + ".png", png, "image/png");
-    }
-    return toast(pages.size() == 1 ? tr("Bild gespeichert") : tr("%1 Bilder gespeichert").arg(pages.size()));
+    const auto fileName = [title](int page) { return tr("%1 Seite %2").arg(title).arg(page + 1) + ".png"; };
+    const bool many = pages.size() > 1;
+    return web::askWhere(fileName(pages.first().first), "image/png", many, [=, self = QPointer<MainWindow>(this)](int place, const QString &chosen) {
+        const auto failed = std::make_shared<int>(0), left = std::make_shared<int>(int(pages.size()));
+        for (const auto &p : pages) {
+            QByteArray png;
+            QBuffer b(&png);
+            b.open(QIODevice::WriteOnly);
+            TileRenderer::renderPage(*p.second, 200 / 72.0).save(&b, "PNG");
+            web::put(place, many ? fileName(p.first) : chosen, png, "image/png", [=](bool ok) {
+                *failed += !ok;
+                if (--*left == 0 && self)
+                    self->toast(*failed ? tr("%1 Bilder ließen sich nicht speichern").arg(*failed) : many ? tr("%1 Bilder gespeichert").arg(pages.size()) : tr("Bild gespeichert"));
+            });
+        }
+    });
 #endif
     FilePicker::choose(this, FilePicker::Folder, tr("Als Bild speichern in"), QFileInfo(d->path()).path(), [=, this](const QString &dir) {
         int n = 0;
@@ -1554,7 +1611,7 @@ void MainWindow::statusMenu()
 #endif
     }
 #ifdef Q_OS_WASM
-    l << MenuItem{"download", tr("Herunterladen"), [this] { exportPdf(false); }, true, false, false, {}, tr("Notizen bleiben bearbeitbar")};
+    l << MenuItem{"download", web::canAskWhere() ? tr("Auf dem Gerät speichern") : tr("Herunterladen"), [this] { exportPdf(false); }, true, false, false, {}, tr("Notizen bleiben bearbeitbar")};
     return Menu::open(m_status, l), void();
 #endif
     const SyncService::State st = m_sync->state();
@@ -1745,14 +1802,11 @@ void MainWindow::pageMenu(QWidget *anchor)
     if (!d)
         return;
     const QVector<int> p = targetPages();
-    MenuItem paper{"template", tr("Papier ändern"), {}};
+    MenuItem paper{"template", tr("Papier ändern"), [=, this] {
+                       if (preparePaper(p))
+                           m_paperPanel->popup(anchor);
+                   }};
     paper.enabled = std::any_of(p.begin(), p.end(), [d](int i) { return d->page(i).blank; });
-    for (int k = 0; k < Template::Count; ++k)
-        paper.children << MenuItem{"page", Template::name(Template::Kind(k)), [=] {
-            Template x;
-            x.kind = Template::Kind(k);
-            d->setTemplate(p, x);
-        }};
     const bool marked = std::all_of(p.begin(), p.end(), [d](int i) { return d->page(i).marked; });
     Menu::open(anchor, {{marked ? "bookmarked" : "bookmark", marked ? tr("Lesezeichen entfernen") : tr("Lesezeichen setzen"), [=, this] { toggleMark(p); }},
                         paper,
@@ -1786,6 +1840,10 @@ void MainWindow::contextMenu(const QPoint &pos)
              }}
           << MenuItem{"addpage", tr("Seite danach"), [this] { quickAddPage(false); }}
           << MenuItem{"sidenote", tr("Notizplatz"), [this, at] { m_extendPanel->popupAt(at); }}
+          << MenuItem{"template", tr("Papier"), [this, at, page = m_canvas->pageUnder(pos)] {
+                 if (preparePaper({page}))
+                     m_paperPanel->popupAt(at);
+             }, current()->page(std::clamp(m_canvas->pageUnder(pos), 0, current()->pageCount() - 1)).blank}
           << MenuItem{"image", tr("Bild"), [this] { insertImageDialog(); }}
           << MenuItem{"fitwidth", tr("Seitenbreite"), [this] { m_canvas->fitWidth(); }}
           << MenuItem{current()->page(m_canvas->currentPage()).marked ? "bookmarked" : "bookmark", tr("Lesezeichen"), [this] { trigger("bookmark"); }}

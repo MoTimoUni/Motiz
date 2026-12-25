@@ -538,6 +538,8 @@ TemplatePicker::TemplatePicker(QWidget *parent) : QWidget(parent), m_kind(new Ti
         m_t.spacing = mm * kMm;
         emit changed();
     });
+    connect(m_space, &ValueSlider::started, this, &TemplatePicker::started);
+    connect(m_space, &ValueSlider::finished, this, &TemplatePicker::finished);
     connect(m_paper, &TileGroup::picked, this, [this](int i) {
         if (i >= papers().size())
             return mixPaper();
@@ -577,6 +579,27 @@ void TemplatePicker::mixPaper()
         self->setTemplate(self->m_t);
         emit self->changed();
     });
+}
+
+PaperPanel::PaperPanel(QWidget *window) : PopupPanel(window, tr("Papier ändern")), m_tpl(new TemplatePicker)
+{
+    m_box->addWidget(m_tpl);
+    m_all = new TextButton(tr("Für alle Seiten übernehmen"), TextButton::Tonal, "pages");
+    m_all->setObjectName("paper-all");
+    m_box->addWidget(m_all);
+    connect(m_tpl, &TemplatePicker::changed, this, [this] { emit changed(m_tpl->value(), false); });
+    connect(m_tpl, &TemplatePicker::started, this, &PaperPanel::started);
+    connect(m_tpl, &TemplatePicker::finished, this, &PaperPanel::finished);
+    connect(m_all, &QAbstractButton::clicked, this, [this] {
+        emit changed(m_tpl->value(), true);
+        hide();
+    });
+}
+
+void PaperPanel::prepare(const Template &t, bool more)
+{
+    m_tpl->setTemplate(t);
+    m_all->setVisible(more);
 }
 
 PagePanel::PagePanel(ToolState *t, QWidget *window) : PopupPanel(window, tr("Neue Seite")), m_t(t)

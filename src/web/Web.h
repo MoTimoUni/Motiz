@@ -19,7 +19,12 @@ QString linkedName(const QString &path, bool waiting = false);
 void relink(const QString &path);                                        // danach kommt linksReady
 void moved(const QString &from, const QString &to);                         // umbenannt: die Verbindung zum Gerät bleibt
 void stored(const QString &path);                                        // gespeichert: auch auf dem Gerät
-void download(const QString &name, const QByteArray &bytes, const char *mime);
+// Etwas auf dem Gerät speichern. Kann der Browser fragen, wohin (Chrome, Edge), kommt erst sein Fenster dafür, danach ready
+// mit einer Nummer für den Ort. Sonst gleich mit 0: Dann landet es bei den Downloads. Abgebrochen: kein Aufruf.
+bool canAskWhere();
+void askWhere(const QString &name, const char *mime, bool folder, const std::function<void(int place, const QString &name)> &ready);
+void put(int place, const QString &name, const QByteArray &bytes, const char *mime, const std::function<void(bool ok)> &done);
+void follow(int place, const QString &path);                             // ab jetzt jede Änderung an path auch dorthin schreiben
 void show(const QByteArray &pdf);                                        // in einem neuen Tab, dort kann man drucken
 bool confirm(const QString &text);
 // Pipette des Browsers, auch außerhalb seines Fensters. false: hat er nicht. Ungültige Farbe: abgebrochen
