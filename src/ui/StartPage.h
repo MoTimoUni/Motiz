@@ -19,6 +19,9 @@ public:
     QLineEdit *searchField() const { return m_filter; }
     FileSearch *results() const { return m_find; }
     void setKeyboard(int height);         // die Bildschirmtastatur verdeckt unten so viel
+    static constexpr int kNarrow = 900;   // schmaler steht die Leiste oben statt links
+    bool railOpen() const { return m_open; }
+    void setRailOpen(bool on);            // eingeklappt bleiben die Symbole
     static void addRecent(const QString &path);
     static void replaceRecent(const QString &from, const QString &to);
 
@@ -55,6 +58,6 @@ private:
     QTimer m_delay;
     QString m_searched;                   // wonach die Liste gerade zeigt
     int m_tab = 0;
-    bool m_narrow = false;
+    bool m_narrow = false, m_open = true;
     QString m_dir[3];                     // [1] eigene Notizen, [2] pCloud
 };

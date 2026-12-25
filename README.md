@@ -77,6 +77,7 @@ Alles geht mit Stift und Finger, Maus und Tastatur brauchst du nicht.
 - **PDF-Ausschnitt:** Rahmen um eine Abbildung ziehen und überall einfügen.
 - **Tabellen:** mit dem Textwerkzeug in eine Zelle tippen. Die Zeile wächst mit ihrem Text. Ist die Tabelle ausgewählt, verschieben die Griffe am Rand die Linien.
 - **Seiten sortieren:** in der Seitenleiste oder der Übersicht eine Seite halten und an ihren Platz ziehen.
+- **Leiste links:** « und » oben neben dem Haus klappen sie ein und aus. Auf der Startseite bleiben eingeklappt die Symbole stehen.
 - **Vollbild:** blendet Kopfzeile und Seitenleiste aus, die Werkzeuge bleiben. Der Knopf in der Ecke holt alles zurück.
 - **Fenster:** Die Knöpfe rechts oben legen es ab, verkleinern oder schließen es. An der Kopfzeile lässt es sich ziehen. Wer lieber den Rahmen von KDE hat: Einstellungen → Aussehen.
 - **Inhalt:** Beginnt eine Datei mit einer gedruckten PDF, zeigt die Seitenleiste unter „Inhalt“ ihr Verzeichnis. Hat die PDF keins, baut Motiz es aus den Überschriften oder Folientiteln. Antippen springt hin, der Pfeil klappt auf und zu. Bei reinen Notizen und eingescannten Seiten gibt es keins.

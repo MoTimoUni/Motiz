@@ -120,6 +120,8 @@ private:
     void applyFrame();                      // eigener Fensterrahmen oder der des Systems
     void toggleMaximized();
     void refreshWindowButtons();
+    void showSide(bool on);                 // Leiste links neben dem Papier
+    void refreshSideButton();
     void arrangeHeader();                   // auf schmalen Fenstern weniger Knöpfe
     void showOverview();
     void toastUndo(const QString &text);
@@ -154,7 +156,7 @@ private:
     IconButton *m_home, *m_undo, *m_redo, *m_sideBtn, *m_status, *m_searchBtn, *m_focusBtn, *m_menuBtn, *m_insert, *m_leave, *m_winMin, *m_winMax, *m_winClose;
     TextButton *m_pageBtn, *m_zoomBtn;
     QHash<int, IconButton *> m_toolButtons;
-    bool m_focus = false, m_wasFull = false;
+    bool m_focus = false, m_wasFull = false, m_sideOpen = true;
 
     PenPanel *m_penPanel;
     PagePanel *m_pagePanel;

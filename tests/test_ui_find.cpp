@@ -83,6 +83,49 @@ private slots:
         const int page = u.c()->currentPage();
         QCOMPARE(u.c()->currentPage(), page);
     }
+    void foldTheBar()
+    {
+        Ui u;
+        auto *s = u.w->findChild<StartPage *>();
+        QWidget *b = u.find("btn-sidebar"), *grid = s->grid(), *clock = u.find("nav-0");
+        QVERIFY(b->isVisible());
+        const int before = grid->mapTo(u.w.get(), QPoint()).x();
+        const QPoint icon = clock->mapTo(u.w.get(), QPoint());
+        u.touchTap(u.mid(b));
+        QTRY_VERIFY(!s->railOpen());
+        QTRY_VERIFY(grid->mapTo(u.w.get(), QPoint()).x() < before - 100);
+        QCOMPARE(clock->mapTo(u.w.get(), QPoint()), icon); // die Symbole springen nicht
+        u.shot("leiste-zu-start");
+        // eingeklappt weiter bedienbar
+        u.touchTap(u.mid(u.find("nav-1")));
+        QCOMPARE(QSettings().value("start/tab").toInt(), 1);
+        // Neben dem Papier: eigener Zustand, derselbe Knopf
+        QVERIFY(u.open(printedPdf(script())));
+        auto *side = u.w->findChild<Sidebar *>();
+        QVERIFY(side->isVisible() && b->isVisible());
+        u.touchTap(u.mid(b));
+        QTRY_VERIFY(!side->isVisible());
+        u.shot("leiste-zu");
+        QCOMPARE(QSettings().value("sidebar").toBool(), false);
+        // Vollbild und zurück klappt nichts auf, die Suche schon
+        u.w->trigger("focus");
+        u.w->trigger("focus");
+        QVERIFY(!side->isVisible());
+        u.w->trigger("search");
+        QVERIFY(side->isVisible());
+        u.touchTap(u.mid(b));
+        QTRY_VERIFY(!side->isVisible());
+        u.touchTap(u.mid(b));
+        QTRY_VERIFY(side->isVisible());
+        u.w->showStart();
+        QVERIFY(!s->railOpen());
+        u.touchTap(u.mid(b));
+        QTRY_VERIFY(s->railOpen());
+        QCOMPARE(grid->mapTo(u.w.get(), QPoint()).x(), before);
+        // Hochformat: Die Leiste steht oben, da gibt es nichts einzuklappen
+        u.w->resize(720, 900);
+        QTRY_VERIFY(!b->isVisible());
+    }
     void noContentsForNotes()
     {
         Ui u;

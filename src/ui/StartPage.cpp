@@ -37,6 +37,8 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
         b->setLeft(true);
         b->setHeightPx(50);
         b->setObjectName(QStringLiteral("nav-%1").arg(i));
+        b->setToolTip(nav[i].second);
+        b->setAccessibleName(nav[i].second);
         connect(b, &QAbstractButton::clicked, this, [this, i] { setTab(i); });
         m_railBox->addWidget(b);
         m_nav << b;
@@ -175,6 +177,7 @@ StartPage::StartPage(QWidget *parent) : QWidget(parent)
     });
     connect(m_grid, &FileGrid::menuRequested, this, &StartPage::menu);
     m_tab = std::clamp(QSettings().value("start/tab").toInt(), 0, 2);
+    m_open = QSettings().value("start/rail", true).toBool();
     arrange();
     refresh();
 }
@@ -185,19 +188,31 @@ void StartPage::arrange()
     m_main->setDirection(m_narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     m_railBox->setDirection(m_narrow ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     m_railBox->setContentsMargins(m_narrow ? QMargins(12, 8, 12, 0) : QMargins(14, 18, 14, 14));
-    m_rail->setMinimumWidth(m_narrow ? 0 : 216);
-    m_rail->setMaximumWidth(m_narrow ? QWIDGETSIZE_MAX : 216);
+    const bool slim = !m_narrow && !m_open; // eingeklappt: nur die Symbole, an derselben Stelle
+    const int w = slim ? 78 : 216;
+    m_rail->setMinimumWidth(m_narrow ? 0 : w);
+    m_rail->setMaximumWidth(m_narrow ? QWIDGETSIZE_MAX : w);
     m_brand->setVisible(!m_narrow);
+    m_brand->setText(slim ? " " : "Motiz");
+    for (TextButton *b : std::as_const(m_nav))
+        b->setText(slim ? QString() : b->accessibleName());
     m_brand->setContentsMargins(10, 0, 0, 14);
-    m_settings->setText(m_narrow ? QString() : tr("Einstellungen"));
-    m_coffee->setText(m_narrow ? QString() : "Gift me a coffee");
+    m_settings->setText(m_narrow || slim ? QString() : tr("Einstellungen"));
+    m_coffee->setText(m_narrow || slim ? QString() : "Gift me a coffee");
     m_filter->setFixedWidth(m_narrow ? 190 : 270);
     m_filter->setPlaceholderText(m_narrow ? tr("Suchen") : tr("In allen Dateien suchen"));
 }
 
+void StartPage::setRailOpen(bool on)
+{
+    m_open = on;
+    QSettings().setValue("start/rail", on);
+    arrange();
+}
+
 void StartPage::resizeEvent(QResizeEvent *)
 {
-    if (const bool n = width() < 900; n != m_narrow) {
+    if (const bool n = width() < kNarrow; n != m_narrow) {
         m_narrow = n;
         arrange();
     }

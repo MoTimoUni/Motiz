@@ -93,7 +93,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
     m_edges = new FrameEdges(root);
     m_stage->installEventFilter(this);
     root->installEventFilter(this);
-    m_side->setVisible(QSettings().value("sidebar", true).toBool());
+    showSide(QSettings().value("sidebar", true).toBool());
 
     // --- Verbindungen
     connect(m_tools, &ToolState::toolChanged, this, &MainWindow::refreshTools);
@@ -235,13 +235,17 @@ void MainWindow::buildHeader(QHBoxLayout *l)
         return b;
     };
     m_home = add("home", tr("Startseite"), [this] { showStart(); });
-    m_sideBtn = add("sidebar", tr("Seitenleiste"), [this] {
-        const bool on = !m_side->isVisible();
-        m_side->setVisible(on);
-        m_sideBtn->setOn(on);
-        QSettings().setValue("sidebar", on);
+    // « und »: klappt die Leiste links ein und aus, neben dem Papier wie auf der Startseite
+    m_sideBtn = add("collapse", tr("Leiste einklappen"), [this] {
+        if (inDocument()) {
+            showSide(!m_sideOpen);
+            QSettings().setValue("sidebar", m_sideOpen);
+        } else {
+            m_start->setRailOpen(!m_start->railOpen());
+            refreshSideButton();
+        }
     });
-    m_sideBtn->setOn(QSettings().value("sidebar", true).toBool());
+    m_sideBtn->setObjectName("btn-sidebar");
     m_tabs = new TabStrip;
     l->addWidget(m_tabs, 1);
     connect(m_tabs, &TabStrip::activated, this, &MainWindow::switchTo);
@@ -478,7 +482,7 @@ void MainWindow::setFocusMode(bool on)
         toggleFullscreen();
     }
     m_header->setVisible(!on);
-    m_side->setVisible(!on && m_sideBtn->on());
+    m_side->setVisible(!on && m_sideOpen);
     m_pill->setVisible(!on);
     m_leave->setVisible(on);
     m_leave->raise();
@@ -770,8 +774,7 @@ void MainWindow::showHit()
         return;
     const auto g = std::exchange(m_goal, {});
     m_canvas->goToPage(std::min(g.page, current()->pageCount() - 1));
-    m_sideBtn->setOn(true);
-    m_side->show();
+    showSide(true);
     m_side->find(g.needle, g.page, g.nth);
 }
 
@@ -888,8 +891,7 @@ void MainWindow::trigger(const QString &a)
     else if (a == "bookmark") toggleMark({m_canvas->currentPage()});
     else if (a == "search") {
         setFocusMode(false);
-        m_sideBtn->setOn(true);
-        m_side->show();
+        showSide(true);
         m_side->showSearch();
     }
 }
@@ -1482,17 +1484,30 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     QMainWindow::resizeEvent(e);
     PopupPanel::closeCurrent();
     // Auf schmalen Fenstern (Hochformat) die Seitenleiste einklappen
-    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && m_side->isVisibleTo(m_stack)) {
-        m_side->hide();
-        m_sideBtn->setOn(false);
-    }
+    if (e->oldSize().width() > 0 && e->size().width() < 900 && e->oldSize().width() >= 900 && m_sideOpen)
+        showSide(false);
     arrangeHeader();
+}
+
+void MainWindow::showSide(bool on)
+{
+    m_sideOpen = on;
+    m_side->setVisible(on && !m_focus);
+    refreshSideButton();
+}
+
+void MainWindow::refreshSideButton()
+{
+    const bool open = m_stack->currentIndex() == 1 ? m_sideOpen : m_start->railOpen();
+    m_sideBtn->setIconName(open ? "collapse" : "expand");
+    m_sideBtn->setName(open ? tr("Leiste einklappen") : tr("Leiste ausklappen"));
 }
 
 void MainWindow::arrangeHeader()
 {
     const bool doc = m_stack->currentIndex() == 1, room = width() >= 800; // beides steht auch im Menü und in der Seitenleiste
-    m_sideBtn->setVisible(doc);
+    m_sideBtn->setVisible(doc || width() >= StartPage::kNarrow); // im Hochformat steht die Leiste der Startseite oben
+    refreshSideButton();
     m_searchBtn->setVisible(doc && room);
     m_focusBtn->setVisible(doc && room);
 }
