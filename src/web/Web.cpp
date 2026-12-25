@@ -12,15 +12,49 @@
 // ---------------------------------------------------------------- Browser
 
 // clang-format off
+// Verbindungen zu Dateien auf dem Gerät: Pfad in Motiz -> { h: Datei, stand: Datum und Größe nach dem letzten Schreiben,
+// ok: darf geschrieben werden }. Sie überdauern das Neuladen in einer eigenen kleinen Datenbank.
+EM_JS(void, js_links, (), {
+    const M = Module.motiz = { links: new Map(), busy: new Set(), again: new Set() };
+    M.stand = async h => { const f = await h.getFile(); return f.lastModified + ':' + f.size; };
+    M.db = new Promise((ja, nein) => {
+        const r = indexedDB.open('motiz-dateien', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('links');
+        r.onsuccess = () => ja(r.result);
+        r.onerror = () => nein(r.error);
+    });
+    const laden = async tat => {
+        const r = tat((await M.db).transaction('links', 'readwrite').objectStore('links'));
+        return new Promise((ja, nein) => { r.onsuccess = () => ja(r.result); r.onerror = () => nein(r.error); });
+    };
+    M.set = (path, l) => { M.links.set(path, l); laden(s => s.put({ h: l.h, stand: l.stand }, path)).catch(console.error); };
+    M.del = path => { M.links.delete(path); laden(s => s.delete(path)).catch(console.error); };
+    (async () => {
+        const namen = await laden(s => s.getAllKeys()), werte = await laden(s => s.getAll());
+        for (let i = 0; i < namen.length; i++) {
+            if (M.links.has(namen[i]))
+                continue;
+            if (!FS.analyzePath(namen[i]).exists) {
+                M.del(namen[i]);
+                continue;
+            }
+            const l = werte[i];
+            l.ok = await l.h.queryPermission({ mode: 'readwrite' }) === 'granted';
+            M.links.set(namen[i], l);
+        }
+        _motiz_links_ready();
+    })().catch(console.error);
+});
+
 EM_JS(void, js_pick, (int id, int image), {
-    const M = Module.motiz ??= { links: new Map(), busy: new Set(), again: new Set() };
-    const take = async (file, handle) => {
+    const M = Module.motiz;
+    const take = async (file, h) => {
         const dir = '/tmp/geraet/' + id;
         FS.mkdirTree(dir);
         const path = dir + '/' + file.name.replace(/[\\/]/g, '-');
         FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
-        if (handle)
-            M.links.set(path, handle);
+        if (h)
+            M.links.set(path, { h, stand: file.lastModified + ':' + file.size, ok: true });
         const p = stringToNewUTF8(path);
         _motiz_picked(id, p);
         _free(p);
@@ -47,23 +81,24 @@ EM_JS(void, js_pick, (int id, int image), {
     i.click();
 });
 
+// Ohne Verbindung am alten Pfad fällt auch eine vergessene am neuen weg: Sonst landete eine andere Notiz in jener Datei
 EM_JS(void, js_move_link, (const char *from, const char *to), {
-    const M = Module.motiz, a = UTF8ToString(from), h = M?.links.get(a);
-    if (!h)
-        return;
-    M.links.delete(a);
-    M.links.set(UTF8ToString(to), h);
+    const M = Module.motiz, a = UTF8ToString(from), b = UTF8ToString(to), l = M.links.get(a);
+    if (l || M.links.has(a))
+        M.del(a);
+    l ? M.set(b, l) : M.links.has(b) && M.del(b);
 });
 
-EM_JS(char *, js_linked, (const char *path), {
-    const h = Module.motiz?.links.get(UTF8ToString(path));
-    return h ? stringToNewUTF8(h.name) : 0;
+EM_JS(char *, js_linked, (const char *path, int waiting), {
+    const l = Module.motiz.links.get(UTF8ToString(path));
+    return l && l.ok === !waiting ? stringToNewUTF8(l.h.name) : 0;
 });
 
 // Schreibt die Datei auf dem Gerät neu. Läuft schon ein Durchgang, folgt danach noch einer.
+// Hat sie inzwischen ein anderes Programm geändert, bleibt sie, wie sie ist.
 EM_JS(void, js_write_back, (const char *cpath), {
-    const M = Module.motiz, path = UTF8ToString(cpath), h = M?.links.get(path);
-    if (!h)
+    const M = Module.motiz, path = UTF8ToString(cpath), l = M.links.get(path);
+    if (!l || !l.ok)
         return;
     if (M.busy.has(path)) {
         M.again.add(path);
@@ -71,10 +106,15 @@ EM_JS(void, js_write_back, (const char *cpath), {
     }
     M.busy.add(path);
     (async () => {
+        let changed = 0;
         try {
             do {
                 M.again.delete(path);
-                const w = await h.createWritable();
+                if (await M.stand(l.h) !== l.stand) {
+                    changed = 1;
+                    throw new Error('Die Datei wurde woanders geändert: ' + l.h.name);
+                }
+                const w = await l.h.createWritable();
                 try {
                     await w.write(new Uint8Array(FS.readFile(path))); // eigene Kopie: der Speicher gehört mehreren Threads
                     await w.close();
@@ -82,16 +122,31 @@ EM_JS(void, js_write_back, (const char *cpath), {
                     await w.abort().catch(() => {});
                     throw e;
                 }
+                l.stand = await M.stand(l.h);
+                if (M.links.get(path) === l)
+                    M.set(path, l);
             } while (M.again.has(path));
         } catch (e) {
-            console.error(e);
-            M.links.delete(path);
-            const p = stringToNewUTF8(h.name);
-            _motiz_write_failed(p);
+            console.warn(e);
+            if (M.links.get(path) === l)
+                M.del(path);
+            const p = stringToNewUTF8(l.h.name);
+            _motiz_write_failed(p, changed);
             _free(p);
         }
         M.busy.delete(path);
     })();
+});
+
+// Nach dem Neuladen will der Browser noch einmal gefragt werden, und zwar gleich nach einem Tippen
+EM_JS(void, js_relink, (const char *cpath), {
+    const path = UTF8ToString(cpath), l = Module.motiz.links.get(path);
+    l?.h.requestPermission({ mode: 'readwrite' }).then(r => {
+        l.ok = r === 'granted';
+        const p = stringToNewUTF8(path);
+        _motiz_relinked(p, l.ok);
+        _free(p);
+    }).catch(console.error);
 });
 
 EM_JS(void, js_download, (const char *name, const char *mime, const void *data, int size, int tab), {
@@ -108,6 +163,14 @@ EM_JS(void, js_download, (const char *name, const char *mime, const void *data, 
 });
 
 EM_JS(int, js_confirm, (const char *t), { return window.confirm(UTF8ToString(t)) ? 1 : 0; });
+// Qt meldet jedes Textfeld beim Browser an, und auf dem Tablet käme dessen Tastatur zu der von Motiz dazu
+EM_JS(void, js_own_keyboard, (int on), {
+    if (Module.motizTastatur === undefined) {
+        const p = HTMLElement.prototype, alt = Object.getOwnPropertyDescriptor(p, 'inputMode');
+        Object.defineProperty(p, 'inputMode', { ...alt, set(v) { alt.set.call(this, Module.motizTastatur ? 'none' : v); } });
+    }
+    Module.motizTastatur = !!on;
+});
 EM_JS(int, js_is_fullscreen, (), { return document.fullscreenElement ? 1 : 0; });
 EM_JS(void, js_fullscreen, (int on), {
     if (on)
@@ -117,7 +180,6 @@ EM_JS(void, js_fullscreen, (int on), {
 });
 
 EM_JS(void, js_watch, (), {
-    Module.motiz ??= { links: new Map(), busy: new Set(), again: new Set() };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _motiz_hidden(); });
     window.addEventListener('pagehide', () => _motiz_hidden());
     window.addEventListener('beforeunload', e => { if (_motiz_unsaved() || Module.motiz.busy.size) e.preventDefault(); });
@@ -148,10 +210,22 @@ EMSCRIPTEN_KEEPALIVE void motiz_fullscreen_changed()
     if (g_page.fullscreenChanged)
         g_page.fullscreenChanged();
 }
-EMSCRIPTEN_KEEPALIVE void motiz_write_failed(const char *name)
+EMSCRIPTEN_KEEPALIVE void motiz_write_failed(const char *name, int changed)
 {
     if (g_page.writeFailed)
-        g_page.writeFailed(QString::fromUtf8(name));
+        g_page.writeFailed(QString::fromUtf8(name), changed);
+}
+EMSCRIPTEN_KEEPALIVE void motiz_links_ready()
+{
+    if (g_page.linksReady)
+        g_page.linksReady();
+}
+EMSCRIPTEN_KEEPALIVE void motiz_relinked(const char *path, int ok)
+{
+    if (ok)
+        js_write_back(path); // was seit dem Neuladen dazukam
+    if (g_page.linksReady)
+        g_page.linksReady();
 }
 }
 
@@ -185,9 +259,9 @@ QString web::adopt(const QString &path)
     return to;
 }
 
-QString web::linkedName(const QString &path)
+QString web::linkedName(const QString &path, bool waiting)
 {
-    char *n = js_linked(path.toUtf8().constData());
+    char *n = js_linked(path.toUtf8().constData(), waiting);
     const QString s = QString::fromUtf8(n);
     free(n);
     return s;
@@ -197,11 +271,14 @@ void web::moved(const QString &from, const QString &to) { js_move_link(from.toUt
 void web::stored(const QString &path) { js_write_back(path.toUtf8().constData()); }
 void web::download(const QString &name, const QByteArray &b, const char *mime) { js_download(name.toUtf8().constData(), mime, b.constData(), int(b.size()), 0); }
 void web::show(const QByteArray &pdf) { js_download("Motiz.pdf", "application/pdf", pdf.constData(), int(pdf.size()), 1); }
+void web::relink(const QString &path) { js_relink(path.toUtf8().constData()); }
 bool web::confirm(const QString &text) { return js_confirm(text.toUtf8().constData()); }
+void web::ownKeyboard(bool on) { js_own_keyboard(on); }
 bool web::isFullscreen() { return js_is_fullscreen(); }
 void web::setFullscreen(bool on) { js_fullscreen(on); }
 void web::watch(const Page &p)
 {
     g_page = p;
+    js_links();
     js_watch();
 }

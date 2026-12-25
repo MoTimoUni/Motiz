@@ -66,7 +66,11 @@ if(UI_SRC)
     file(COPY packaging/windows/fonts DESTINATION ${CMAKE_BINARY_DIR}) # sonst fehlen sie den Tests
   endif()
   target_link_libraries(motiz PRIVATE ui)
-  target_compile_definitions(ui PUBLIC NB_VERSION="${PROJECT_VERSION}" NB_SOURCE_URL="https://github.com/MoTimoUni/Motiz")
+  set(NB_SOURCE "https://github.com/MoTimoUni/Motiz")
+  if(EMSCRIPTEN)
+    set(NB_SOURCE "quelltext.tar.gz") # liegt neben dem Programm, siehe tools/web/bauen.sh
+  endif()
+  target_compile_definitions(ui PUBLIC NB_VERSION="${PROJECT_VERSION}" NB_SOURCE_URL="${NB_SOURCE}")
 endif()
 
 option(NB_TESTS "Tests bauen" ON)

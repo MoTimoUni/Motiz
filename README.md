@@ -30,6 +30,10 @@ dort lässt sich der Bau bei Bedarf auch von Hand auf einem frischen Windows sta
 `packaging/windows/probe.ps1` prüft ein fertiges Setup: installieren, benutzen, im Betrieb aktualisieren, entfernen.
 `bash tools/windows.sh store` macht aus demselben Programmordner das Paket für den Microsoft Store (MSIX, braucht das Windows SDK).
 
+## Im Browser
+
+Eine Fassung für den Browser ist in Arbeit, siehe [tools/web](tools/web/README.md).
+
 ## Surface Pro 8 einrichten
 
 Die ganze Anleitung mit Bild und Abhakliste steht in `surface/Anleitung.html`. Kurz:

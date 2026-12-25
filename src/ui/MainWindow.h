@@ -79,6 +79,10 @@ private:
     bool inDocument() const;
     bool fullNow() const;                   // Vollbild, im Browser dessen Vollbild
     void goFull(bool on);
+#ifdef Q_OS_WASM
+    void askRelink();                       // Datei auf dem Gerät weiter mitschreiben?
+    QString m_relinkAsked;
+#endif
     void addTab(std::unique_ptr<Document> doc);
     void switchTo(int i);
     void closeTab(int i);

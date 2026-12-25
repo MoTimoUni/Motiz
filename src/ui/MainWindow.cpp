@@ -251,8 +251,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tools(new ToolS
         if (m_focus && !web::isFullscreen())
             setFocusMode(false);
     };
-    page.writeFailed = [this](const QString &name) {
-        toast(tr("„%1“ auf deinem Gerät lässt sich nicht mehr ändern. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name), 9000);
+    page.linksReady = [this] { askRelink(); };
+    page.writeFailed = [this](const QString &name, bool changed) {
+        toast(changed ? tr("„%1“ wurde auf deinem Gerät von einem anderen Programm geändert und bleibt so. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name) : tr("„%1“ auf deinem Gerät lässt sich nicht mehr ändern. Deine Notizen sind im Browser gespeichert, du kannst sie herunterladen.").arg(name), 9000);
     };
     web::watch(page);
 #endif
@@ -753,6 +754,9 @@ void MainWindow::addTab(std::unique_ptr<Document> doc)
     centralWidget()->layout()->activate();
     m_canvas->fitWidth();
     m_canvas->goToPage(0);
+#ifdef Q_OS_WASM
+    askRelink();
+#endif
     emit opened(d);
 }
 
@@ -1512,6 +1516,18 @@ void MainWindow::insertMenu()
                tr("Einfügen"), m_dock->vertical() || width() > 700 ? 4 : 3);
 }
 
+#ifdef Q_OS_WASM
+void MainWindow::askRelink()
+{
+    Document *d = inDocument() ? current() : nullptr;
+    const QString file = d ? web::linkedName(d->path(), true) : QString();
+    if (file.isEmpty() || m_relinkAsked == d->path())
+        return;
+    m_relinkAsked = d->path();
+    m_toast->say(tr("Auch die Datei „%1“ auf deinem Gerät wieder mitschreiben?").arg(file), 15000, tr("Ja"), [path = d->path()] { web::relink(path); });
+}
+#endif
+
 void MainWindow::statusMenu()
 {
     QVector<MenuItem> l;
@@ -1531,6 +1547,10 @@ void MainWindow::statusMenu()
         if (m.sub.size() > 52)
             m.sub = "…" + m.sub.right(51);
         l << m;
+#ifdef Q_OS_WASM
+        if (const QString file = web::linkedName(d->path(), true); !file.isEmpty())
+            l << MenuItem{"device", tr("Auf dem Gerät weiter mitschreiben"), [path = d->path()] { web::relink(path); }, true, false, false, {}, file};
+#endif
     }
 #ifdef Q_OS_WASM
     l << MenuItem{"download", tr("Herunterladen"), [this] { exportPdf(false); }, true, false, false, {}, tr("Notizen bleiben bearbeitbar")};

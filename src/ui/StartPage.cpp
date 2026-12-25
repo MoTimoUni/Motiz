@@ -429,8 +429,15 @@ void StartPage::menu(const QString &path, const QRect &part)
             fill();
         }};
     }
+#ifdef Q_OS_WASM
+    // Ein Papierkorb, in den man nicht hineinschauen kann, nützt nichts
+    MenuItem del{"trash", tr("Löschen"), [=, this] {
+        if (web::confirm(tr("„%1“ endgültig aus diesem Browser löschen?").arg(dir ? f.fileName() : f.completeBaseName())) &&
+            !(dir ? QDir(path).removeRecursively() : QFile::remove(path)))
+#else
     MenuItem del{"trash", tr("In den Papierkorb"), [=, this] {
         if (!QFile::moveToTrash(path))
+#endif
             emit message(tr("Konnte nicht in den Papierkorb verschoben werden."));
         changed();
     }};

@@ -13,19 +13,23 @@ namespace web {
 enum Kind { Pdf, Image };
 void pick(Kind k, const std::function<void(const QString &path)> &done); // Dateiauswahl des Browsers, ohne Auswahl kein Aufruf
 QString adopt(const QString &path);                                      // Datei in den Notizordner holen
-QString linkedName(const QString &path);                                 // Datei auf dem Gerät, die mitgeschrieben wird; sonst leer
+// Datei auf dem Gerät, die mitgeschrieben wird; sonst leer. waiting: nach dem Neuladen muss der Browser erst wieder fragen
+QString linkedName(const QString &path, bool waiting = false);
+void relink(const QString &path);                                        // danach kommt linksReady
 void moved(const QString &from, const QString &to);                         // umbenannt: die Verbindung zum Gerät bleibt
 void stored(const QString &path);                                        // gespeichert: auch auf dem Gerät
 void download(const QString &name, const QByteArray &bytes, const char *mime);
 void show(const QByteArray &pdf);                                        // in einem neuen Tab, dort kann man drucken
 bool confirm(const QString &text);
+void ownKeyboard(bool on);                                               // dann bleibt die Tastatur des Geräts unten
 bool isFullscreen();
 void setFullscreen(bool on);
 struct Page {
     std::function<void()> hidden;            // Tab verdeckt oder gleich zu
     std::function<bool()> unsaved;           // fragt der Browser beim Schließen nach?
     std::function<void()> fullscreenChanged; // auch mit Esc
-    std::function<void(const QString &)> writeFailed;
+    std::function<void(const QString &name, bool changed)> writeFailed; // changed: von einem anderen Programm geändert
+    std::function<void()> linksReady;
 };
 void watch(const Page &p);
 }

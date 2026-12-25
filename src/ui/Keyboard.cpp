@@ -3,6 +3,9 @@
 #include "Canvas.h"
 #include "Theme.h"
 #include "core/Language.h"
+#ifdef Q_OS_WASM
+#include "web/Web.h"
+#endif
 
 #include <QApplication>
 #include <QDateTime>
@@ -22,6 +25,9 @@ bool Keyboard::enabled() { return QSettings().value("keyboard", true).toBool(); 
 void Keyboard::setEnabled(bool on)
 {
     QSettings().setValue("keyboard", on);
+#ifdef Q_OS_WASM
+    web::ownKeyboard(on);
+#endif
     if (!on && g_kb)
         g_kb->dismiss();
 }
@@ -29,6 +35,9 @@ void Keyboard::setEnabled(bool on)
 Keyboard::Keyboard(QWidget *root) : QWidget(root)
 {
     g_kb = this;
+#ifdef Q_OS_WASM
+    web::ownKeyboard(enabled());
+#endif
     setAttribute(Qt::WA_AcceptTouchEvents); // mehrere Finger gleichzeitig
     setAttribute(Qt::WA_NoMousePropagation);
     setFocusPolicy(Qt::NoFocus);
