@@ -461,12 +461,217 @@ def notes_list():
     return i
 
 
+# ---------------------------------------------------------------- Skript ohne Platz am Rand: hier wird die Seite breiter
+FULL_W = 595
+
+
+def full_script():
+    d = pymupdf.open()
+    p = d.new_page(width=FULL_W, height=842)
+    fonts(p)
+    x0, w = 34, 527
+    p.insert_text((x0, 30), L("Psychologie  ·  Lernen und Gedächtnis", "Psychology  ·  Learning and Memory"), fontname="R", fontsize=8.5, color=MID)
+    p.insert_text((x0 + w - 33, 30), L("Seite", "Page") + " 52", fontname="R", fontsize=8.5, color=MID)
+    p.draw_line((x0, 37), (x0 + w, 37), color=(0.8, 0.83, 0.88), width=0.7)
+    p.insert_text((x0, 70), L("4  Wie das Gedächtnis arbeitet", "4  How Memory Works"), fontname="B", fontsize=24, color=DARK)
+
+    def section(y, title, *texts):
+        p.insert_text((x0, y), title, fontname="S", fontsize=14.5, color=DARK)
+        y += 21
+        for t in texts:
+            y = para(p, x0, y, w, t, size=11.2, lead=1.5) + 5
+        return y + 8
+
+    y = section(98, L("4.1  Drei Speicher", "4.1  Three Stores"),
+                L("Was wir sehen und hören, landet zuerst im sensorischen Gedächtnis. Dort bleibt es nur einen Augenblick. Worauf wir achten, gelangt weiter in das "
+                  "Kurzzeitgedächtnis. Es hält wenige Eindrücke für etwa 20 bis 30 Sekunden fest, danach gehen sie verloren oder neue verdrängen sie.",
+                  "What we see and hear first lands in sensory memory. It stays there for just a moment. Whatever we pay attention to moves on to short-term memory. "
+                  "It holds a few items for about 20 to 30 seconds. After that they are lost, or new ones push them out."),
+                L("Erst durch Wiederholen und durch das Verknüpfen mit Bekanntem kommt Wissen in das Langzeitgedächtnis. Sein Platz gilt als praktisch unbegrenzt. "
+                  "Dass wir uns trotzdem nicht an alles erinnern, liegt oft am Abrufen: Das Wissen ist da, aber der passende Hinweis fehlt.",
+                  "Only by repeating it and linking it to what we already know does knowledge reach long-term memory. Its capacity is considered practically unlimited. "
+                  "If we still cannot remember everything, retrieval is often to blame: the knowledge is there, but the right cue is missing."))
+    y = section(y, L("4.2  Vergessen", "4.2  Forgetting"),
+                L("Hermann Ebbinghaus lernte sinnlose Silben auswendig und prüfte später, wie viel Mühe er beim erneuten Lernen sparte. Das meiste ging gleich am "
+                  "Anfang verloren, danach verlief die Kurve immer flacher. Abbildung 4.1 zeigt seine Werte aus dem Jahr 1885.",
+                  "Hermann Ebbinghaus memorized nonsense syllables and later checked how much effort he saved when learning them again. Most was lost right at the "
+                  "start, then the curve became flatter and flatter. Figure 4.1 shows his results from 1885."))
+    # Vergessenskurve mit den Werten von Ebbinghaus
+    data = ((0, 100), (0.014, 58.2), (0.0417, 44.2), (0.375, 35.8), (1, 33.7), (2, 27.8), (6, 25.4), (31, 21.1))
+    gx, gy, gw, gh = x0 + 34, y + 104, w - 60, 96
+    at = lambda day, v: (gx + gw * math.log1p(day * 24) / math.log1p(31 * 24), gy - gh * v / 100)
+    for v in (0, 50, 100):
+        q = gy - gh * v / 100
+        p.draw_line((gx, q), (gx + gw, q), color=(0.84, 0.87, 0.92), width=0.7)
+        t = f"{v} %"
+        p.insert_text((gx - 6 - _metrics["R"].text_length(t, 8), q + 3), t, fontname="R", fontsize=8, color=TEXT)
+    s = p.new_shape()
+    s.draw_polyline([at(*v) for v in data])
+    s.finish(color=(0.24, 0.35, 0.75), width=2.2, closePath=False)
+    s.commit()
+    for v in data:
+        p.draw_circle(at(*v), 2.6, color=None, fill=(0.24, 0.35, 0.75))
+    for day, t in ((0.0417, L("1 Stunde", "1 hour")), (1, L("1 Tag", "1 day")), (6, L("6 Tage", "6 days")), (31, L("31 Tage", "31 days"))):
+        n = _metrics["R"].text_length(t, 8)
+        p.insert_text((min(at(day, 0)[0] - n / 2, gx + gw - n), gy + 12), t, fontname="R", fontsize=8, color=TEXT)
+    p.insert_text((x0, gy + 32), L("Abb. 4.1  So viel Mühe spart das erneute Lernen (Ebbinghaus, 1885)", "Fig. 4.1  Effort saved when learning again (Ebbinghaus, 1885)"),
+                  fontname="I", fontsize=9, color=MID)
+    y = section(gy + 60, L("4.3  Wiederholen mit Abstand", "4.3  Spaced Repetition"),
+                L("Wer den Stoff auf mehrere Tage verteilt, behält mehr als jemand, der dieselbe Zeit am Stück lernt. Am meisten bringt eine Wiederholung, kurz bevor "
+                  "das Gelernte verblasst. Noch besser ist es, sich selbst abzufragen, statt den Text nur ein weiteres Mal zu lesen.",
+                  "People who spread their studying over several days remember more than those who spend the same time in one go. A repetition helps most shortly before "
+                  "the memory fades. Testing yourself works even better than just reading the text one more time."),
+                L("Auch Schlaf gehört zum Lernen. In der Nacht festigt das Gehirn, was am Tag neu war. Eine Pause ist deshalb keine verlorene Zeit, sondern ein Teil "
+                  "der Arbeit.",
+                  "Sleep is part of learning, too. At night, the brain strengthens what was new during the day. A break is therefore not lost time, but part of the work."))
+    # Zweite Seite, damit die Datei nach einem richtigen Skript aussieht
+    q = d.new_page(width=FULL_W, height=842)
+    fonts(q)
+    q.insert_text((x0, 70), L("4.4  Merkhilfen", "4.4  Memory Aids"), fontname="S", fontsize=14.5, color=DARK)
+    para(q, x0, 92, w, L("Bilder, Geschichten und Reime geben dem Gedächtnis zusätzliche Hinweise. Je ungewöhnlicher ein Bild ist, desto leichter fällt das Abrufen.",
+                         "Pictures, stories and rhymes give memory extra cues. The more unusual a picture is, the easier it is to recall."), size=11.2, lead=1.5)
+    d.set_toc([[1, L("4  Wie das Gedächtnis arbeitet", "4  How Memory Works"), 1], [2, L("4.4  Merkhilfen", "4.4  Memory Aids"), 2]])
+    d.save(OUT / "voll.pdf")
+    return d
+
+
+def notes_full(d):
+    """Notizen auf dem neuen Platz rechts neben der Seite, dazu Markierungen im gedruckten Text"""
+    p = d[0]
+    find = lambda t: p.search_for(t)
+    i = mark(find(L("Wiederholen und durch das Verknüpfen mit Bekanntem", "repeating it and linking it to what we already know")))
+    i += mark(find(L("sich selbst abzufragen", "Testing yourself")), "#8BE28B")
+    x = FULL_W + 34
+    i += hand(L("Kurz gesagt", "In short"), x, 78, 44, INK, w=3) + under(x, x + width(L("Kurz gesagt", "In short"), 44), 92, "#E08A00", 3.4)
+    # Drei Speicher
+    for n, (t, sub, c, f, tc) in enumerate(((L("Sinne", "Senses"), L("ein Moment", "a moment"), "#B7791F", "#FCE7B2", "#6B4500"),
+                                            (L("Kurzzeit", "Short-term"), L("≈ 30 Sekunden", "≈ 30 seconds"), "#2F6FDE", "#DCE9FF", "#173E8C"),
+                                            (L("Langzeit", "Long-term"), L("fast ohne Ende", "almost endless"), "#1E8E5A", "#D6F5E4", "#0E5434"))):
+        bx = x + n * 183
+        i += shape("RoundRect", bx, 122, 134, 54, c, f, 2, t, 19, True, tc) + hand(sub, bx + 4, 194, 20, c)
+        if n < 2:
+            i += [{"t": "line", "kind": "Arrow", "a": [bx + 138, 149], "b": [bx + 179, 149], "color": INK, "w": 2}]
+    i += arrow((x + 255, 116), (x + 425, 116), -0.17, RED, 2.2, 10) + hand(L("wiederholen!", "repeat!"), x + L(286, 306), 92, 26, RED, w=2.2)
+    # Vergessenskurve: mit und ohne Wiederholen
+    ox, oy, gw, gh = x + 14, 482, 500, 196
+    i += [{"t": "line", "kind": "Arrow", "a": [ox, oy], "b": [ox + gw + 14, oy], "color": INK, "w": 2}, {"t": "line", "kind": "Arrow", "a": [ox, oy], "b": [ox, oy - gh - 14], "color": INK, "w": 2}]
+    fall = lambda t, k, rest: rest + (1 - rest) * math.exp(-k * t)
+    i += line([(ox + 4 + t * 480 / 60, oy - gh * 0.95 * fall(t / 10, 1.5, 0.2)) for t in range(61)], RED, 3, press=0.55)
+    reps = ((0, 110, 1.3, 0.42), (110, 240, 0.9, 0.56), (240, 480, 0.55, 0.68))
+    for a, b, k, rest in reps:
+        i += line([(ox + 4 + a + (b - a) * t / 30, oy - gh * 0.95 * fall(t / 30 * (b - a) / 100, k * 1.6, rest)) for t in range(31)], GREEN, 3, press=0.55)
+        if a:
+            i += line([(ox + 4 + a, oy - gh * L(0.62, 0.62)), (ox + 4 + a, oy - gh * 0.93)], GREEN, 1.8)
+    i += hand(L("mit Wiederholen", "with repetition"), ox + 284, oy - gh * 0.95 - 0, 24, GREEN) + hand(L("ohne", "without"), ox + 330, oy - 56, 24, RED)
+    i += hand(L("Zeit", "time"), ox + gw - 34, oy + 24, 20, INK)
+    # Merksatz
+    i += shape("RoundRect", x, 540, 510, 66, VIOLET, "#6A35A81A", 2, L("Abfragen schlägt nochmal lesen.", "Testing beats rereading."), 22, True, "#4B2380")
+    i += hand(L("Plan: nach 1 Tag, 1 Woche, 1 Monat", "Plan: after 1 day, 1 week, 1 month"), x, 654, 25, BLUE)
+    for n, t in enumerate(L(("Kapitel 4 lesen", "Karten schreiben", "abfragen"), ("read chapter 4", "write flash cards", "test myself"))):
+        y = 700 + n * 38
+        i += shape("Rect", x + 2, y - 17, 18, 18, INK, None, 1.6) + hand(t, x + 34, y, 24, BLUE)
+        if n < 2:
+            i += line([(x + 4, y - 8), (x + 10, y - 1), (x + 27, y - 25)], GREEN, 3)
+    return i
+
+
+# ---------------------------------------------------------------- Infinity: das Sonnensystem, und in der Erde steckt noch mehr
+def dot(cx, cy, r, color, fill, w=1.6):
+    return shape("Ellipse", cx - r, cy - r, 2 * r, 2 * r, color, fill, w)
+
+
+def space():
+    """Überblick. Mitte der Fläche = Ursprung"""
+    white, soft = "#EEF1FF", "#A9B4E8"
+    i = []
+    # Bahnen als Bögen um die Sonne, die links halb im Bild steht
+    sx, sy = -560, 30
+    planets = ((L("Merkur", "Mercury"), 215, 11, "#B9A58F", -34), (L("Venus", "Venus"), 290, 19, "#E9B872", 28), (L("Erde", "Earth"), 392, 34, "#3E8EE8", -11),
+               (L("Mars", "Mars"), 505, 15, "#E0633A", 24), (L("Jupiter", "Jupiter"), 635, 62, "#D9A777", -15), (L("Saturn", "Saturn"), 770, 48, "#E6CF95", 13),
+               (L("Uranus", "Uranus"), 880, 29, "#8FDDE0", -19), (L("Neptun", "Neptune"), 955, 27, "#5B7BF0", 9))
+    for _, r, *_ in planets:
+        i += line([(sx + r * math.cos(t), sy + r * 0.92 * math.sin(t)) for t in (math.radians(a) for a in range(-52, 53, 2))], "#5A67B8", 1.3, taper=False)
+    i += dot(sx, sy, 128, "#FFB52E", "#FFD257", 3)
+    for k in range(-5, 6):
+        a = math.radians(k * 16)
+        i += line([(sx + 140 * math.cos(a), sy + 140 * math.sin(a)), (sx + 164 * math.cos(a), sy + 164 * math.sin(a))], "#FFC94D", 4)
+    i += hand(L("Sonne", "Sun"), sx - width(L("Sonne", "Sun"), 44) / 2, sy + 14, 44, "#6B4500", w=3.2)
+    at = {}
+    for name, r, size, col, deg in planets:
+        a = math.radians(deg)
+        x, y = sx + r * math.cos(a), sy + r * 0.92 * math.sin(a)
+        at[name] = (x, y, size)
+        i += dot(x, y, size, col, col, 1)
+        if name == "Saturn":
+            i += [{"t": "stroke", "pen": "Fountain", "color": "#FFF1C7", "w": 3, "op": 1, "pts": line([(x + 86 * math.cos(t) * 0.96 - 24 * math.sin(t) * 0.28, y + 86 * math.cos(t) * 0.28 + 24 * math.sin(t) * 0.96)
+                                                                                                       for t in (k * 0.1 for k in range(64))], taper=False)[0]["pts"]}]
+        if name == "Jupiter":
+            for q, h in ((-26, 0.86), (-4, 0.99), (22, 0.9)):
+                i += line(bow((x - size * h * 0.95, y + q), (x + size * h * 0.95, y + q), 0.04), "#A8714A", 5, taper=False)
+        big = 32 if size > 40 else 27
+        below = deg < 0
+        i += hand(name, x - width(name, big) / 2, y + size + big + (24 if name == "Saturn" else 4), big, white, w=2.2)
+    i += hand(L("Unser Sonnensystem", "Our Solar System"), -330, -330, 60, white, w=4) + under(-330, -330 + width(L("Unser Sonnensystem", "Our Solar System"), 60), -312, "#FFC94D", 4)
+    i += hand(L("nicht maßstäblich", "not to scale"), -40, 330, 24, soft)
+    return i, at[L("Erde", "Earth")]
+
+
+def earth():
+    """Was in der Erde steckt; wird sehr klein in den Planeten gelegt. Mitte = Ursprung, Halbmesser 300"""
+    i = dot(0, 0, 300, "#1F5FB0", "#3E8EE8", 5)
+    for r, c, f in ((262, "#B4451F", "#E2703A"), (168, "#C98A12", "#F6B93B"), (82, "#D9B24A", "#FFF0B8")):
+        i += dot(0, 0, r, c, f, 4)
+    for t, y, s, c in ((L("Kruste", "Crust"), -270, 26, "#FFFFFF"), (L("Mantel", "Mantle"), -200, 48, "#5A1D08"), (L("äußerer Kern", "outer core"), -112, 36, "#5E3A00"),
+                       (L("innerer", "inner"), 0, 34, "#5E3A00"), (L("Kern", "core"), 36, 34, "#5E3A00")):
+        i += hand(t, -width(t, s) / 2, y, s, c, w=s * 0.08)
+    i += hand(L("flüssig", "liquid"), -width(L("flüssig", "liquid"), 32) / 2, 136, 32, "#8A3B00")
+    i += hand(L("2900 km dick", "2900 km thick"), -width(L("2900 km dick", "2900 km thick"), 36) / 2, 226, 36, "#FFF1E6")
+    return i
+
+
+# ---------------------------------------------------------------- Skizze, die sauber wird
+ROUGH = ((44, 64, 104, 66), (186, 64, 112, 66), (336, 51, 108, 92), (478, 54, 96, 84))
+
+
+def rough(kind, x, y, w, h):
+    """Ein Zug, wie man die Form schnell mit der Hand zeichnet"""
+    r = random.Random(kind)
+    if kind == "Ellipse":
+        q = [(x + w / 2 + w / 2 * (1 + 0.035 * math.sin(3 * t)) * math.cos(t - 2), y + h / 2 + h / 2 * (1 + 0.05 * math.cos(2 * t)) * math.sin(t - 2)) for t in (k * 0.12 for k in range(54))]
+    else:
+        c = {"Rect": ((0.02, 0.04), (0.98, 0.0), (1.0, 0.97), (0.03, 1.0)), "Diamond": ((0.5, 0), (1, 0.48), (0.52, 1), (0, 0.52)), "Triangle": ((0.5, 0), (1, 0.98), (0, 1))}[kind]
+        c = [(x + a * w, y + b * h) for a, b in c]
+        c.append((c[0][0] + 3, c[0][1] + 4))
+        q = []
+        for a, b in zip(c, c[1:]):
+            q += bow(a, b, r.uniform(-0.035, 0.035), 16)[:-1]
+        q.append(c[-1])
+    return line(q, BLUE, 2.6, press=0.55)
+
+
+def sketch():
+    """Alles, was um die Formen herum steht. Die sauberen Formen macht Motiz selbst aus den groben (siehe bilder.cpp)"""
+    i = hand(L("So gezeichnet …", "Drawn like this …"), 40, 40, 28, INK, w=2.2)
+    i += hand(L("… und so wird es!", "… and it turns into this!"), 40, 188, 28, INK, w=2.2)
+    for n in range(3):
+        a, b = ROUGH[n], ROUGH[n + 1]
+        q = [(a[0] + a[2] + 6, 97 + n % 2), (b[0] - (4 if n < 2 else -14), 98 - n % 2)]
+        i += line(bow(q[0], q[1], 0.06 * (-1) ** n, 12), BLUE, 2.4)
+    return i
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     d = script()
     slides()
+    full = full_script()
+    sky, home = space()
     pages = {"skript1": notes_script(d), "skript2": notes_script2(d), "skript3": notes_task(), "folien": notes_slides(), "mathe": notes_math(),
-             "schema": notes_map(), "garten": notes_garden(), "liste": notes_list()}
+             "schema": notes_map(), "garten": notes_garden(), "liste": notes_list(), "voll": notes_full(full), "weltall": sky, "erde": earth()}
+    for n, kind in enumerate(("Ellipse", "Rect", "Diamond", "Triangle")):
+        pages[f"grob{n}"] = rough(kind, *ROUGH[n])
+    pages["skizze"] = sketch()
+    pages["erde-ort"] = [{"at": home}]
     (OUT / "szenen.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf8")
     print({k: len(v) for k, v in pages.items()})
 

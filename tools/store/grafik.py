@@ -94,6 +94,47 @@ def page_math():
     return c
 
 
+FOLD = 540  # hier endet die bedruckte Seite, rechts davon ist sie breiter geworden
+
+
+def page_wide():
+    """Bis zum Rand bedruckte Seite, die nach rechts breiter wird: 1220 × 760"""
+    h, w = 760, 1220
+    grid = "".join(f'<path d="M{i} 0V{h}" stroke="#CBD5F2" stroke-width="1.6"/>' for i in range(FOLD + 28, w, 28))
+    grid += "".join(f'<path d="M{FOLD} {i}H{w}" stroke="#CBD5F2" stroke-width="1.6"/>' for i in range(28, h, 28))
+    c = f'<clipPath id="sheet"><rect width="{w}" height="{h}" rx="16"/></clipPath><g clip-path="url(#sheet)"><rect x="{FOLD}" width="{w - FOLD}" height="{h}" fill="#F3F6FF"/>{grid}</g>'
+    # gedruckt, ohne freien Rand
+    c += f'<rect x="26" y="40" width="270" height="24" rx="12" fill="{NAVY}"/>' + mark(22, 121, 330)
+    c += bars(26, 104, [486, 470, 488, 480, 300], color="#B4BDDF", h=10) + bars(26, 248, [482, 488, 462, 180], color="#B4BDDF", h=10) + mark(22, 289, 250, color="#A9EBB9")
+    c += bars(26, 248, [482, 488, 462, 180], color="#B4BDDF", h=10)
+    c += '<rect x="26" y="362" width="488" height="200" rx="14" fill="#EEF1FC"/>'
+    for i, (q, col) in enumerate(((58, "#8EA0F0"), (92, "#6F7DF2"), (150, YELLOW), (112, "#6F7DF2"), (72, "#8EA0F0"), (44, "#8EA0F0"))):
+        c += f'<rect x="{62 + i * 72}" y="{542 - q}" width="48" height="{q}" rx="7" fill="{col}"/>'
+    c += bars(26, 592, [486, 474, 488, 482, 470, 240], color="#B4BDDF", h=10)
+    c += path([(330 + 92 * math.cos(t), 277 + 24 * math.sin(t)) for t in (k * 0.12 for k in range(55))], RED, 5)
+    # die alte Kante
+    c += f'<path d="M{FOLD} 6V{h - 6}" stroke="{BLUE}" stroke-width="5" stroke-dasharray="16 13" stroke-linecap="round"/>'
+    # Notizen auf dem neuen Platz
+    x = FOLD + 46
+    c += scribble(x, 218, [1.0, 1.4], INK, 36, 6.4) + path([(x - 2, 240), (x + 330, 234)], "#E08A00", 6)
+    ox, oy, k, v = x + 176, 440, 62, 38
+    c += arrow((ox, oy + 142), (ox, oy - 156), INK, 5) + arrow((x, oy), (x + 372, oy), INK, 5)
+    c += path([(ox + k * t, oy - v * (t ** 3 - 3 * t)) for t in (j / 24 for j in range(-50, 51))], BLUE, 8)
+    for t in (-1, 0, 1):
+        c += f'<circle cx="{ox + k * t}" cy="{oy - v * (t ** 3 - 3 * t)}" r="10" fill="{RED}"/>'
+    c += scribble(x + 398, 372, [0.8], RED, 30, 5.4) + scribble(x + 398, 424, [1.0], RED, 30, 5.4)
+    c += scribble(x, 654, [0.9, 0.7, 1.1], GREEN, 32, 5.6) + scribble(x, 716, [1.2, 0.8], VIOLET, 32, 5.6)
+    return c
+
+
+def pull(tip):
+    """Dicker gelber Pfeil von der alten Kante nach außen"""
+    a, b = (FOLD + 26, 92), (tip, 84)
+    q = [(a[0] + (b[0] - a[0]) * t / 20, a[1] + (b[1] - a[1]) * t / 20 - 14 * math.sin(math.pi * t / 20)) for t in range(21)]
+    head = [(b[0] - 46, b[1] - 40), b, (b[0] - 42, b[1] + 44)]
+    return path(q, INK, 27) + path(head, INK, 27) + path(q, YELLOW, 17) + path(head, YELLOW, 17)
+
+
 def page_shapes():
     """Gepunktetes Blatt mit Formen und Pfeilen"""
     box = lambda x, y, w, h, line, fill: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="{fill}" stroke="{line}" stroke-width="4.4"/>'
@@ -143,11 +184,11 @@ def main():
     symbol = (ROOT / "packaging/motiz.svg").read_text(encoding="utf8").replace('viewBox="0 0 128 128"', 'viewBox="8 8 112 112" width="300" height="300"')
     # Der Stift sitzt immer am Ende der Kurve
     tip = pen(275 + 75 * 53 / 24, 350 - 46 * ((53 / 24) ** 3 - 3 * 53 / 24), 5.4)
-    hero = (paper(50, 250, 560, 690, -9, page_list(), "lined") + paper(1330, 235, 550, 700, 8, page_shapes(), "dots")
-            + paper(370, 130, 570, 760, -3, page_pdf()) + paper(900, 130, 560, 740, 4, page_math() + tip, "grid"))
+    wide = page_wide() + pull(1130) + pen(1146, 80, 5.2, 14)
+    hero = (paper(64, 330, 520, 660, -10, page_list(), "lined") + paper(1340, 350, 520, 660, 9, page_shapes(), "dots") + paper(330, 190, 1220, 760, -2, wide))
     small = lambda x, y, s, body: f'<g transform="translate({x} {y}) scale({s})">{body}</g>'
-    box = (small(26, 130, 0.86, paper(20, 60, 550, 680, -9, page_shapes(), "dots")) + small(352, 128, 0.94, paper(20, 40, 560, 700, 5, page_math() + tip, "grid"))
-           + title(540, 1010, 150, name))
+    # Im unteren Drittel kann im Store Text darüberliegen, der Name steht deshalb oben
+    box = title(540, 205, 170, name) + small(88, 330, 0.76, paper(0, 0, 1220, 760, -4, wide))
     poster = (title(360, 190, 150, name) + small(-40, 300, 0.84, paper(20, 20, 560, 660, -9, page_pdf())) + small(104, 440, 0.86, paper(20, 20, 560, 690, 5, page_math() + tip, "grid")))
     pictures = {"symbol-300": (300, 300, 1, symbol), "titelbild-3840x2160": (1920, 1080, 2, picture(1920, 1080, hero)),
                 "quadrat-2160": (1080, 1080, 2, picture(1080, 1080, box, "deep")), "hochformat-1440x2160": (720, 1080, 2, picture(720, 1080, poster, "deep"))}

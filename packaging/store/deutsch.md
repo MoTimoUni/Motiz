@@ -1,17 +1,22 @@
 # Motiz im Microsoft Store: deutsche Texte
 
-Bilder: `paket/store/de` (Aufnahmen) und `paket/store/grafik` (Logos), neu erzeugen mit `tools/store/bilder.sh`.
+Bilder: `paket/store/bilder/de` und `paket/store/grafik` (Titelbild, Logos), neu erzeugen mit `tools/store/bilder.sh`.
 
 ## Kurzbeschreibung
 
-Mit dem Stift in PDFs schreiben und Notizen anlegen. Motiz speichert alles direkt in der PDF, ohne Konto und ohne eigenes Dateiformat.
+Mit dem Stift direkt in PDFs schreiben. Ist der Rand voll, ziehst du die Seite einfach breiter. Kostenlos, ohne Konto, gespeichert in der PDF selbst.
 
 ## Beschreibung
 
-Motiz ist ein Notizprogramm für Tablet, Stift und Finger. Öffne ein Skript, schreib an den Rand, markiere, zeichne, und schließ es wieder. Gespeichert ist es von selbst, als ganz normale PDF. Deine Notizen siehst du deshalb auch in jedem anderen PDF-Programm.
+Der Rand im Skript ist voll? Zieh die Seite einfach breiter. Was gedruckt ist, bleibt genau, wie es war, und daneben hast du so viel Platz, wie du brauchst.
+
+Motiz ist ein Notizprogramm für Tablet, Stift und Finger, Maus und Tastatur gehen auch. Öffne eine PDF, schreib hinein, markiere, zeichne, und schließ sie wieder. Gespeichert ist sie von selbst, als ganz normale PDF. Deine Notizen siehst du deshalb auch in jedem anderen PDF-Programm.
+
+PLATZ SCHAFFEN
+Rechts, links, oben oder unten: Zieh am Rand, bis der Platz reicht, für eine Seite oder gleich für alle. Kariert, liniert oder blanko, wie du magst. Leere Blätter kannst du auch dazwischenlegen.
 
 PDFs BESCHRIFTEN
-Schreiben, markieren und radieren mit dem Stift, rollen mit dem Finger, vergrößern mit zwei Fingern. Ist der Rand schon voll, macht Motiz die Seite breiter oder legt ein leeres Blatt dazwischen. Vor der ersten Änderung wird das Original gesichert.
+Schreiben, markieren und radieren mit dem Stift, rollen mit dem Finger, vergrößern mit zwei Fingern. Vor der ersten Änderung wird das Original gesichert.
 
 EIGENE NOTIZEN
 Kariert, liniert, gepunktet, blanko, Cornell oder Notenlinien: Papier antippen und losschreiben. Füller, Fineliner, Bleistift und Textmarker lassen sich einstellen und umsortieren.
@@ -19,8 +24,14 @@ Kariert, liniert, gepunktet, blanko, Cornell oder Notenlinien: Papier antippen u
 FÜR VORLESUNGEN
 Lege zwei, drei oder vier Folien auf ein Blatt und schreib daneben mit. Such dir aus einer PDF genau die Seiten aus, die du brauchst.
 
+INFINITY
+Ein Blatt ohne Rand: Zoome so weit hinein und hinaus, wie du willst. Gut für große Übersichten, in denen noch viele Einzelheiten stecken.
+
+ALLES WIEDERFINDEN
+Suche ein Wort in allen PDFs auf einmal. Dazu kommen Lesezeichen und ein Inhaltsverzeichnis, das Motiz bei Bedarf selbst aus den Überschriften baut. Durchsucht wird gedruckter und getippter Text, keine Handschrift.
+
 FORMEN, TEXT UND BILDER
-Kreis, Rechteck oder Pfeil zeichnen, kurz stillhalten, und die Form wird sauber. Tippen schreibt direkt hinein. Bilder kannst du einfügen, zuschneiden und verschieben, Tabellen und Koordinatensysteme sind auch dabei.
+Kreis, Rechteck, Raute oder Dreieck zeichnen, kurz stillhalten, und die Form wird sauber. Tippen schreibt direkt hinein. Bilder kannst du einfügen, zuschneiden und verschieben, Tabellen und Koordinatensysteme sind auch dabei.
 
 AUF MEHREREN GERÄTEN
 Auf Wunsch gleicht Motiz deinen Notizordner mit pCloud ab. Wird eine Datei an zwei Stellen geändert, bleiben beide Fassungen erhalten.
@@ -34,31 +45,44 @@ Motiz nutzt MuPDF und steht unter der AGPL. Der Quelltext liegt hier: https://gi
 
 ## Produktfunktionen (je höchstens 200 Zeichen)
 
+- Seite breiter ziehen, wenn der Rand voll ist: rechts, links, oben oder unten
 - Mit dem Stift direkt in PDFs schreiben, markieren und radieren
 - Speichert von selbst in der PDF, sichtbar in jedem anderen PDF-Programm
 - Papier kariert, liniert, gepunktet, blanko, Cornell oder mit Notenlinien
 - Zwei bis vier Folien auf ein Blatt legen und daneben mitschreiben
+- Infinity: ein Blatt ohne Rand, in das du beliebig weit hineinzoomen kannst
+- Suche in allen PDFs, Lesezeichen und Inhaltsverzeichnis
 - Einzelne Seiten aus einer PDF aussuchen, sortieren, drehen und löschen
 - Gezeichnete Formen werden sauber und lassen sich beschriften
 - Bilder einfügen und zuschneiden, Tabellen und Koordinatensysteme
 - Schnellkreis mit deinen Stiften direkt neben der Hand
-- Textsuche in PDFs, dunkle Oberfläche, Bildschirmtastatur
+- Dunkle Oberfläche und Bildschirmtastatur
 - Abgleich mit pCloud, wenn du möchtest
 
 ## Suchbegriffe (höchstens 7)
 
 PDF beschriften, Notizen, Stift, Mitschrift, PDF Notizen, Handschrift, Vorlesung
 
-## Bildunterschriften
+## Bildunterschriften (je höchstens 200 Zeichen)
 
-1. PDF beschriften: Schreib an den Rand, markiere und kreise ein. Gespeichert wird direkt in der PDF.
-2. Mitschreiben: Kariertes Papier, deine Stifte und der Schnellkreis direkt neben der Hand.
-3. Vorlesungsfolien: Mehrere Folien auf einem Blatt und daneben Platz zum Schreiben.
-4. Formen und Schrift: Formen beschriften, Größe und Farbe ändern, alles bleibt verschiebbar.
-5. Seiten aussuchen: Nimm aus einer PDF nur, was du brauchst.
-6. Startseite: Papier antippen und losschreiben, zuletzt benutzte Dateien darunter.
-7. Alle Seiten: Sortieren, drehen, kopieren und löschen auf einen Blick.
-8. Dunkle Oberfläche: angenehm am Abend.
+1. Rand voll? Zieh die Seite breiter. Das Skript bleibt, wie es ist, und daneben ist Platz für deine Notizen.
+2. Schreib direkt in die PDF: markieren, einkreisen, notieren. Gespeichert wird von selbst.
+3. Vorlesungsfolien: zwei bis vier Folien auf einem Blatt und daneben Platz zum Mitschreiben.
+4. Der Schnellkreis bringt alle Stifte und Werkzeuge direkt neben die Hand.
+5. Formen: grob zeichnen, kurz stillhalten, fertig. Danach einfach hineinschreiben.
+6. Infinity: ein Blatt ohne Rand. In der Erde steckt eine zweite Zeichnung, man zoomt einfach hinein.
+7. Startseite: Papier antippen und losschreiben, zuletzt benutzte Dateien liegen darunter.
+8. Ein Wort in allen PDFs suchen, dazu Lesezeichen und Inhaltsverzeichnis.
+
+## Neu in dieser Version (1.2.1, höchstens 1500 Zeichen)
+
+- Infinity: ein Blatt ohne Rand, in das du beliebig weit hinein- und hinauszoomen kannst
+- Notizplatz neben der Seite selbst ziehen, so breit du willst
+- Suche in allen Dateien, Lesezeichen und Inhaltsverzeichnis
+- Papier und Farbe auch nachträglich ändern, Farben mit der Pipette aufnehmen
+- Dateien als Liste anzeigen, Seitenleiste ein- und ausklappen
+- Beim ersten Mal fragt Motiz, wohin es deine Notizen speichern soll
+- pCloud: Wurde außerhalb von Motiz etwas gelöscht, verschoben oder umbenannt, löst du das jetzt direkt in Motiz
 
 ## Datenschutzerklärung
 

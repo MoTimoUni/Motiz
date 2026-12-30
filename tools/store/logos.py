@@ -1,4 +1,4 @@
-"""Zeichnet die Logos für das Store-Paket aus packaging/motiz.svg nach packaging/windows/store/Assets.
+"""Zeichnet aus packaging/motiz.svg die Logos für das Store-Paket (packaging/windows/store/Assets) und packaging/windows/motiz.ico.
 Nur nötig, wenn sich das Symbol ändert; die fertigen Bilder liegen im Projekt. Braucht Pillow und Chrome oder Edge."""
 import os
 import subprocess
@@ -39,4 +39,7 @@ for scale in (100, 125, 150, 200, 400):
 for size in (16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256):
     for form in ("", "_altform-unplated", "_altform-lightunplated"):
         logo(f"Square44x44Logo.targetsize-{size}{form}.png", size, size, 1 if size <= 24 else 0.94)
-print(len(list(OUT.glob("*.png"))), "Bilder")
+sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+icons = [big.convert("RGBa").resize((s, s), Image.LANCZOS).convert("RGBA") for s in sizes]
+icons[-1].save(ROOT / "packaging/windows/motiz.ico", sizes=[(s, s) for s in sizes], append_images=icons[:-1])
+print(len(list(OUT.glob("*.png"))), "Bilder und motiz.ico")
